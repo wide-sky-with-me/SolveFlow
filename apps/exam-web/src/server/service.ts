@@ -11,7 +11,7 @@ import type { Pool } from 'pg';
 import { EXAM_SOURCE_IMAGE_BYTES, ExamAssignmentSchema, ExamAssignmentPageQuerySchema, ExamLoginSchema, ExamUserCreateSchema, ExamUserUpdateSchema, ExamMediaViewSchema } from '@solveflow/contracts/managed-exam';
 import { EXAM_ANSWER_VALUES_HEADER } from '@solveflow/contracts/managed-exam';
 import { allocationPage, publishSitting, addSittingStudents, updateAllocationStaff, updateAllocationState } from '@solveflow/db';
-import { userPage, templatePage, sittingPage, assignmentPage, progressPage, studentChoicePage, dashboardSittingPage, assignments, authenticate, createAssignment, createSession, createSitting, createTemplate, createUser, enterModule, events, ExamError, forbidden, hash, isManager, listUsers, progress, loginThrottle, one, rows, sittings, slotDetail, snapshot, startAttempt, submissionReceipt, submit, templates, updateUser, userById, cancelJob } from '@solveflow/db';
+import { userPage, templatePage, sittingPage, assignmentPage, progressPage, studentChoicePage, dashboardSittingPage, assignments, authenticate, createAssignment, createSession, createSitting, createTemplate, createUser, enterModule, events, ExamError, forbidden, hash, isManager, listUsers, progress, loginThrottle, loginAccountThrottle, recordLoginFailure, one, rows, sittings, slotDetail, snapshot, startAttempt, submissionReceipt, submit, templates, updateUser, userById, cancelJob } from '@solveflow/db';
 import { buildCatalogTemplate, EXAM_CATALOG } from '@solveflow/contracts/exam-catalog';
 // Decision: .agents/notes/implemented/architecture/2026-11-06-student-rerun.md
 import { hasAvailableExam, endExamAttempt, studentRun, teacherRun, teacherConfirm, deferSlot, navigateAttempt, issueQueue, readResolution, readAnswerRevision, dashboard } from '@solveflow/db';
@@ -121,13 +121,17 @@ export function createExamService(options: ExamServiceOptions) {
         throw new ExamError(403, 'ORIGIN', '仅允许同源请求。'); await next(); });
     app.get('/health', async (c) => { await pool.query('SELECT 1'); return c.json({ ok: true }); });
     app.post('/api/v2/auth/login', async (c) => {
-        await loginThrottle(pool, options.clientAddress?.(c.req.raw) ?? clientAddress(getConnInfo(c).remote.address, c.req.header('x-forwarded-for')));
+        const address = options.clientAddress?.(c.req.raw) ?? clientAddress(getConnInfo(c).remote.address, c.req.header('x-forwarded-for'));
+        await loginThrottle(pool, address);
         const input = ExamLoginSchema.parse(await jsonBody(c.req.raw));
+        await loginAccountThrottle(pool, address, input.username);
         const found = await rows(pool, z.object({ id: z.uuid(), passwordHash: z.string(), authVersion: z.number().int().positive() }), `SELECT jsonb_build_object('id',id,'passwordHash',password_hash,'authVersion',auth_version) AS value FROM exam_app.users WHERE lower(username)=lower($1) AND state='active' AND password_hash IS NOT NULL`, [input.username]);
         const stored = found[0];
         const valid = await boundedHash(async () => verify(stored?.passwordHash ?? await dummyHash, input.password));
-        if (!valid || !stored)
+        if (!valid || !stored) {
+            await recordLoginFailure(pool, address, input.username);
             throw new ExamError(401, 'LOGIN_FAILED', '用户名或密码不正确。');
+        }
         const user = await userById(pool, stored.id);
         const session = await createSession(pool, user, stored.authVersion);
         setCookie(c, cookieName, session.token, { httpOnly: true, secure: secure, sameSite: 'Strict', path: '/', maxAge: 43200 });

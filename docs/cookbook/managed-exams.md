@@ -57,13 +57,13 @@ Chrome须安装到`/usr/bin/google-chrome`；`SOLVEFLOW_TEST_CHROME`仅部分夹
 
 ## 计时升级与回退
 
-新应用启动要求迁移12，新增图片索引且不重写旧数据。先备份、暂停新任务并等待活动请求收尾，运行全部migrate，再同步替换API、worker、events及前端。保留题图、答案和运行，不使用reset/drop升级。迁移7的不限时与结束语义仍适用，已有不限时数据不能回退到不支持NULL截止时间的版本。
+应用启动要求迁移13；迁移12增加了图片索引。先备份、暂停新任务并等待活动请求收尾，运行全部migrate，再同步替换API、worker、events及前端。保留题图、答案和运行，不使用reset/drop升级。迁移7的不限时与结束语义仍适用，已有不限时数据不能回退到不支持NULL截止时间的版本。
 
 迁移9新增校验期草稿和答案变更通知；迁移10新增独立教师消息；迁移11把每条原考试包装为同名父场次，不合并同名记录、不改变原考试或分配ID。升级后检查旧学生记录、成员汇总及两级改名。旧接口新增考试仍自动建立默认父场次；回退应用会失去新分层及消息界面，数据库增量表应保留，不反向删除。失败保留备份与卷，在隔离库验证恢复。
 
 ## 容器入口
 
-[Compose](../../infra/exam-web/compose.yaml)分别编排gateway、api、worker、events、postgres、redis和一次性migrate/bootstrap。默认连接独立私有S3/COS桶；需要同机存储时使用[单机Docker指南](managed-exam-single-host.md)。数据库/Redis不映射宿主端口；S3启动检查ACL，COS兼容仍须单独联调。
+[Compose](../../infra/exam-web/compose.yaml)分别编排gateway、api、worker、events、postgres、redis和一次性migrate/bootstrap。默认连接独立私有S3/COS桶；需要同机存储时使用[单机Docker指南](managed-exam-single-host.md)。数据库/Redis不映射宿主端口。S3启动时检查ACL；腾讯云实例授权见[轻量 COS 指南](managed-exam-lighthouse-cos.md)。
 
 1. 准备私有S3/COS桶和域名、配置JSON及[部署环境文件](../../infra/exam-web/env.example)。JSON里的数据库密码须与环境文件一致；`trustedProxyCidrs`只填写实际网关所在的可信网段，配置例为常见Docker地址池，部署前按真实网络收窄；直连开发留空，禁止信任公网全网段。配置文件由容器UID1000读取，设置正确所有者和0600权限。
 2. 确认新入口端口没有被已有网站占用。生产`origin`必须HTTPS，模型端点必须HTTPS；首次配置包含私有bootstrap密码，初始化后可移除bootstrap字段。

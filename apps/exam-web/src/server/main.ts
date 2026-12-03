@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
 import { bootstrap, connectDatabase, createTemplate, expireExams, migrate, templates } from '@solveflow/db';
-import { loadExamConfig } from './config.js';
+import { loadExamConfig, type ExamStorageConfig } from './config.js';
 import { createExamService, hashPassword } from './service.js';
-import { LocalExamStorage, PrivateS3Storage } from './storage.js';
+import { LocalExamStorage, PrivateS3Storage, type ExamStorage } from './storage.js';
+import { LighthouseCosStorage } from './lighthouse-cos.js';
 import { connectCache, publishOutbox, realtime } from './realtime.js';
 import { createWakeup, modelSolver, workerLoop } from './worker.js';
 import { buildCatalogTemplate } from '@solveflow/contracts/exam-catalog';
@@ -15,6 +16,14 @@ import { collectGarbage } from './maintenance.js';
 import { PracticeJobs } from './practice.js';
 import { practiceSolver } from './practice-solver.js';
 import { ModelServices } from './model-services.js';
+function createStorage(config: ExamStorageConfig): ExamStorage {
+    switch (config.type) {
+        case 'local': return new LocalExamStorage(config.root);
+        case 's3': return new PrivateS3Storage(config);
+        case 'lighthouse-cos': return new LighthouseCosStorage(config);
+        default: config satisfies never; throw new Error('UNSUPPORTED_STORAGE_TYPE');
+    }
+}
 async function main() {
     const controller = new AbortController();
     const stop = () => controller.abort();
@@ -25,7 +34,7 @@ async function main() {
         throw new Error('INVALID_PROCESS_ROLE');
     const config = await loadExamConfig();
     const database = connectDatabase(config.databaseUrl);
-    const storage = config.storage.type === 'local' ? new LocalExamStorage(config.storage.root) : new PrivateS3Storage(config.storage);
+    const storage = createStorage(config.storage);
     sharp.concurrency(1);
     sharp.cache({ memory: 32, files: 0, items: 50 });
     let cleanup: (() => void) | undefined;
@@ -53,8 +62,7 @@ async function main() {
             const version = await database.pool.query('SELECT 1 FROM solveflow_migrations WHERE version=13');
             if (version.rowCount !== 1)
                 throw new Error('EXAM_MIGRATION_REQUIRED');
-            if (storage instanceof PrivateS3Storage)
-                await storage.verifyPrivate();
+            await storage.verifyAccess?.();
             if (config.redisUrl)
                 cache = await connectCache(config.redisUrl);
             const modelServices = config.modelSettingsKey ? new ModelServices(database.pool,config.modelSettingsKey,config.models,config.secondaryModels,config.allowedModelOrigins) : undefined;

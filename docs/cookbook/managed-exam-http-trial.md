@@ -26,8 +26,8 @@
 
 ## 当前腾讯云入口
 
-截至2026-11-05，临时入口为`http://110.40.227.224:18443/`；原域名的HTTP默认80入口为`http://solveflow.widesky.top/`。显式输入`http://`，两处均沿用原账号和考试数据。原HTTPS入口与主配置保留。
+截至2026-12-03，仅保留高位端口临时入口`http://110.40.227.224:18443/`与正式入口`https://solveflow.widesky.top/`；原`http://solveflow.widesky.top/`默认80入口已下线并恢复`301`跳转HTTPS（保留ACME校验目录），试用API亦已移除该HTTP域名别名。
 
-IP入口已从本机Chrome/WebKit及远程Mac系统WebKit验证登录和教师实时连接。域名入口本机验证通过，远程Mac仍返回腾讯云备案阻断跳转；遇到这种情况使用IP测试并处理备案接入，不能宣称域名已全网恢复。HTTP为明文临时测试，iPhone真实相机仍需实际设备验收。
+IP入口已验证登录和教师实时连接；HTTP为明文临时测试，iPhone真实相机仍需实际设备验收。
 
-取舍见[决策](../../.agents/notes/implemented/architecture/2026-11-05-http-ip-trial.md)；本轮实际测试、部署与公网结果见[验收](../postmortem/2026-11-05-http-ip-trial.md)。
+取舍见[决策](../../.agents/notes/implemented/architecture/2026-11-05-http-ip-trial.md)；首次试用与本轮收口记录分别见[初始验收](../postmortem/2026-11-05-http-ip-trial.md)和[限流与入口更新](../postmortem/2026-12-03-login-throttle-and-host-memory.md)。

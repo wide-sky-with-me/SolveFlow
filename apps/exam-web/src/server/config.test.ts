@@ -2,7 +2,17 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadExamConfig } from './config.js';
+import { ExamConfigSchema, loadExamConfig } from './config.js';
+
+it('restricts the Lighthouse instance grant to a COS bucket and an explicit object prefix', () => {
+    const schema = ExamConfigSchema.shape.storage;
+    const config = { type: 'lighthouse-cos', bucket: 'exam-1234567890', region: 'ap-shanghai', prefix: 'app/data/exam-media' };
+    expect(schema.parse(config)).toEqual(config);
+    for (const change of [{ prefix: '' }, { prefix: '../backups' }, { prefix: 'media%2fprivate' },
+        { region: 'ap-shanghai.example.com' }, { bucket: 'not/a/bucket' }, { endpoint: 'https://example.test' }]) {
+        expect(schema.safeParse({ ...config, ...change }).success).toBe(false);
+    }
+});
 
 afterEach(()=>vi.unstubAllEnvs());
 it('keeps public HTTP opt-in separate from private storage and model transport', async()=>{

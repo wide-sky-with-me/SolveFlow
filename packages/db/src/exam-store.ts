@@ -1,3 +1,4 @@
+// Decision: .agents/notes/implemented/architecture/2026-12-03-login-throttle-and-auth-gc.md
 // Decision: .agents/notes/implemented/architecture/2026-11-09-managed-backend-performance.md
 // Decision: .agents/notes/implemented/architecture/2026-11-04-managed-exam-audit-fixes.md
 // Decision: .agents/notes/implemented/architecture/2026-11-03-exam-review-hardening.md
@@ -73,14 +74,28 @@ export async function event(c: pg.PoolClient, attemptId: string, type: string) {
 export async function audit(c: Queryable, actorId: string, action: string, targetId: string, targetType = 'assignment') {
     await c.query('INSERT INTO exam_app.audit_logs(id,actor_id,action,target_type,target_id,correlation_id) VALUES($1,$2,$3,$4,$5,$6)', [randomUUID(), actorId, action, targetType, targetId, randomUUID()]);
 }
+const normalizeLoginUsername = (username: string) => username.trim().toLowerCase();
 export async function loginThrottle(pool: pg.Pool, address: string) {
+    const ipHash = hash(address);
     await tx(pool, async (c) => {
-        for (const key of ['global', hash(address)]) {
-            const count = await one(c, z.number(), `INSERT INTO exam_app.login_throttle(key,window_start,attempts) VALUES($1,date_trunc('minute',now()),1) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN exam_app.login_throttle.window_start=date_trunc('minute',now()) THEN exam_app.login_throttle.attempts+1 ELSE 1 END,window_start=date_trunc('minute',now()) RETURNING attempts AS value`, [key]);
-            if (count > (key === 'global' ? 100 : 20))
-                throw new ExamError(429, 'RATE_LIMIT', '尝试过于频繁，请稍后再试。');
-        }
+        const count = await one(c, z.number(), `INSERT INTO exam_app.login_throttle(key,window_start,attempts) VALUES($1,date_trunc('minute',now()),1) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN exam_app.login_throttle.window_start=date_trunc('minute',now()) THEN exam_app.login_throttle.attempts+1 ELSE 1 END,window_start=date_trunc('minute',now()) RETURNING attempts AS value`, [ipHash]);
+        if (count > 20)
+            throw new ExamError(429, 'RATE_LIMIT', '尝试过于频繁，请稍后再试。');
+        const ipFailures = await one(c, z.number(), `SELECT coalesce((SELECT attempts FROM exam_app.login_throttle WHERE key=$1 AND window_start>now()-interval '15 minutes'),0) AS value`, ['ip-fail:' + ipHash]);
+        if (ipFailures >= 20)
+            throw new ExamError(429, 'RATE_LIMIT', '尝试过于频繁，请稍后再试。');
     });
+}
+export async function loginAccountThrottle(pool: pg.Pool, address: string, username: string) {
+    const normalized = normalizeLoginUsername(username);
+    const locked = await one(pool, z.boolean(), `SELECT EXISTS(SELECT 1 FROM exam_app.login_throttle WHERE window_start>now()-interval '15 minutes' AND ((key=$1 AND attempts>=5) OR (key=$2 AND attempts>=20))) AS value`, ['ip-user:' + hash(address + '\0' + normalized), 'user:' + hash(normalized)]);
+    if (locked)
+        throw new ExamError(429, 'RATE_LIMIT', '尝试过于频繁，请稍后再试。');
+}
+export async function recordLoginFailure(pool: pg.Pool, address: string, username: string) {
+    const normalized = normalizeLoginUsername(username);
+    const keys = ['ip-fail:' + hash(address), 'ip-user:' + hash(address + '\0' + normalized), 'user:' + hash(normalized)];
+    await pool.query(`INSERT INTO exam_app.login_throttle(key,window_start,attempts) SELECT k,now(),1 FROM unnest($1::text[]) AS k ORDER BY k ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN exam_app.login_throttle.window_start>now()-interval '15 minutes' THEN exam_app.login_throttle.attempts+1 ELSE 1 END,window_start=CASE WHEN exam_app.login_throttle.window_start>now()-interval '15 minutes' THEN exam_app.login_throttle.window_start ELSE now() END`, [keys]);
 }
 export async function createSession(pool: pg.Pool, user: ExamUser, expectedAuthVersion: number) {
     const token = randomBytes(32).toString('base64url');

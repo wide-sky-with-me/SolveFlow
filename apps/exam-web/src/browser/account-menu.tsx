@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Icon } from '@solveflow/web-ui/icons';
 import { ModelServiceChoice } from './model-service-choice.js';
 
-export function AccountMenu({ name, busy, onHistory, onLogout, onManagement }: { name: string; busy: boolean; onHistory: () => void; onLogout: () => void; onManagement?: () => void }) {
+export function AccountMenu({ name, username, busy, onHistory, onLogout, onManagement }: { name: string; username?: string; busy: boolean; onHistory: () => void; onLogout: () => void; onManagement?: () => void }) {
     const [open, setOpen] = useState(false);
     const [servicesOpen, setServicesOpen] = useState(false);
     const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null), items = useRef<(HTMLButtonElement | null)[]>([]), menuId = useId();
@@ -25,6 +25,10 @@ export function AccountMenu({ name, busy, onHistory, onLogout, onManagement }: {
               items.current[event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + count) % count]?.focus();
           }
       }}>
+        <div className="account-summary" role="presentation">
+          <div className="account-display-name">{name}</div>
+          {username && username !== name && <div className="account-username">{username}</div>}
+        </div>
         <button role="menuitem" tabIndex={-1} ref={node => { items.current[0] = node; }} onClick={() => choose(onHistory)}><Icon name="history"/>考试记录</button>
         <button role="menuitem" tabIndex={-1} ref={node => { items.current[1] = node; }} onClick={() => choose(()=>setServicesOpen(true))}><Icon name="pulse"/>服务方案</button>
         {onManagement && <button role="menuitem" tabIndex={-1} ref={node => { items.current[2] = node; }} onClick={() => choose(onManagement)}><Icon name="monitor"/>管理端</button>}

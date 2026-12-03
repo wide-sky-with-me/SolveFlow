@@ -35,4 +35,4 @@
 
 公网验收须从实际客户端网络进行；服务器回环或单一路径成功不足以证明可用。腾讯云大陆节点如返回备案阻断页，应核对主域名备案与腾讯云接入状态；证书链通过不能消除上游阻断。Apple访问证据见[排查记录](../postmortem/2026-11-04-apple-access-and-guide.md)；用户授权的并行HTTP试用入口与网关恢复步骤归[试用指南](managed-exam-http-trial.md)。
 
-同机存储仍有单机故障风险；跨主机容灾、托管COS及真机负载需要另行验证。首次腾讯云发布与证书限制见[验收记录](../postmortem/2026-11-04-managed-exam-deployment.md)。
+题图使用轻量 COS 时按[接入与迁移](managed-exam-lighthouse-cos.md)操作。同机卷的跨主机容灾和真机负载需要另行验证。首次腾讯云发布与证书限制见[验收记录](../postmortem/2026-11-04-managed-exam-deployment.md)。

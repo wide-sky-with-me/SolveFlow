@@ -7,6 +7,7 @@ import { imageStream } from './image-stream.js';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 export interface ExamStorage {
+    verifyAccess?(): Promise<void>;
     put(key: string, data: Uint8Array): Promise<void>;
     get(key: string, signal?: AbortSignal): Promise<Uint8Array>;
     stream?(key: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array>>;
@@ -22,7 +23,7 @@ export class PrivateS3Storage implements ExamStorage {
         accessKeyId: string;
         secretAccessKey: string;
     }) { this.client = new S3Client({ endpoint: config.endpoint, region: config.region, forcePathStyle: false, credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey }, maxAttempts: 2 }); }
-    async verifyPrivate() { const acl = await this.client.send(new GetBucketAclCommand({ Bucket: this.config.bucket }), { abortSignal: AbortSignal.timeout(10000) }); if ((acl.Grants ?? []).some(grant => grant.Grantee?.URI?.includes('AllUsers') || grant.Grantee?.URI?.includes('AuthenticatedUsers')))
+    async verifyAccess() { const acl = await this.client.send(new GetBucketAclCommand({ Bucket: this.config.bucket }), { abortSignal: AbortSignal.timeout(10000) }); if ((acl.Grants ?? []).some(grant => grant.Grantee?.URI?.includes('AllUsers') || grant.Grantee?.URI?.includes('AuthenticatedUsers')))
         throw new Error('PRIVATE_BUCKET_REQUIRED'); }
     async put(key: string, data: Uint8Array) { await this.client.send(new PutObjectCommand({ Bucket: this.config.bucket, Key: key, Body: data, ContentType: 'image/jpeg', CacheControl: 'private, no-store' }), { abortSignal: AbortSignal.timeout(30000) }); }
     async stream(key: string, requestSignal?: AbortSignal) {

@@ -935,6 +935,53 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
             expect(limited.status).toBe(429); await limited.arrayBuffer();
         } finally { if (http instanceof Server) http.closeAllConnections(); await new Promise<void>(r => http.close(() => r())); }
     });
+    it('regression: dual-dimension login throttle blocks brute force without global DoS and GC purges expired auth state', async () => {
+        const target = await createUser(pool(), admin, { username: 'throttle_target', displayName: '限流目标', password: 'synthetic-password-123', roles: ['student'] }, password);
+        const attemptLogin = (ip: string, username: string, pass = 'wrong-password-123') =>
+            service.app.request('/api/v2/auth/login', { method: 'POST', headers: { origin, 'x-test-ip': ip, 'content-type': 'application/json' }, body: JSON.stringify({ username, password: pass }) });
+        // 1. Five external IPs each send 20 failed logins (100 failures total); legitimate user on another IP must still log in.
+        for (let i = 0; i < 5; i++) {
+            const ip = `198.51.100.${11 + i}`;
+            for (const offset of [0, 10]) {
+                const batch = await Promise.all(Array.from({ length: 10 }, (_, j) => attemptLogin(ip, `spray_${i}_${offset + j}`)));
+                expect(batch.map(r => r.status)).toEqual(Array.from({ length: 10 }, () => 401));
+            }
+        }
+        const normal = await attemptLogin('203.0.113.200', 'student_a', 'synthetic-password-123');
+        expect(normal.status).toBe(200);
+        // Even if the 1-minute burst window rolls over, the 20-failure IP remains locked within its 15-minute failure window.
+        await pool().query("UPDATE exam_app.login_throttle SET window_start=now()-interval '2 minutes' WHERE key=$1", [createHash('sha256').update('198.51.100.11').digest('hex')]);
+        expect((await attemptLogin('198.51.100.11', 'student_a', 'synthetic-password-123')).status).toBe(429);
+        // 2. Single-IP account brute force locks (IP, username) after 5 failures without locking out the legitimate account owner.
+        for (let n = 0; n < 5; n++) expect((await attemptLogin('198.51.100.50', n % 2 ? 'THROTTLE_TARGET' : 'throttle_target')).status).toBe(401);
+        await pool().query("UPDATE exam_app.login_throttle SET window_start=now()-interval '2 minutes' WHERE key=$1", [createHash('sha256').update('198.51.100.50').digest('hex')]);
+        expect((await attemptLogin('198.51.100.50', 'Throttle_Target')).status).toBe(429);
+        expect((await attemptLogin('203.0.113.201', 'throttle_target', 'synthetic-password-123')).status).toBe(200);
+        // 3. Distributed multi-IP brute force against the same account locks that username after 20 total failures (5 already recorded above + 15 more).
+        for (let i = 0; i < 5; i++) {
+            for (let j = 0; j < 3; j++) expect((await attemptLogin(`198.51.100.${61 + i}`, 'throttle_target')).status).toBe(401);
+        }
+        expect((await attemptLogin('198.51.100.99', 'throttle_target')).status).toBe(429);
+        expect((await attemptLogin('198.51.100.99', 'student_a', 'synthetic-password-123')).status).toBe(200);
+        // 4. collectGarbage purges expired login_throttle, auth_sessions, and idempotency_requests while preserving active rows.
+        await collectGarbage(pool(), storage);
+        await pool().query("INSERT INTO exam_app.login_throttle(key,window_start,attempts) VALUES('gc-expired-key',now()-interval '2 days',4),('gc-active-key',now(),2)");
+        const expiredSession = randomUUID(), revokedOldSession = randomUUID(), revokedFreshSession = randomUUID(), activeSession = randomUUID();
+        const insSession = `INSERT INTO exam_app.auth_sessions(id,user_id,token_hash,auth_version,scope,created_at,expires_at,revoked_at) VALUES($1,$2,decode($3,'hex'),1,'account',$4,$5,$6)`;
+        await pool().query(insSession, [expiredSession, target.id, createHash('sha256').update(expiredSession).digest('hex'), new Date(Date.now() - 172800000).toISOString(), new Date(Date.now() - 3600000).toISOString(), null]);
+        await pool().query(insSession, [revokedOldSession, target.id, createHash('sha256').update(revokedOldSession).digest('hex'), new Date(Date.now() - 10800000).toISOString(), new Date(Date.now() + 32400000).toISOString(), new Date(Date.now() - 7200000).toISOString()]);
+        await pool().query(insSession, [revokedFreshSession, target.id, createHash('sha256').update(revokedFreshSession).digest('hex'), new Date(Date.now() - 60000).toISOString(), new Date(Date.now() + 43000000).toISOString(), new Date().toISOString()]);
+        await pool().query(insSession, [activeSession, target.id, createHash('sha256').update(activeSession).digest('hex'), new Date(Date.now() - 60000).toISOString(), new Date(Date.now() + 43000000).toISOString(), null]);
+        const expiredReq = randomUUID(), activeReq = randomUUID(), sha = 'a'.repeat(64);
+        await pool().query(`INSERT INTO exam_app.idempotency_requests(actor_id,operation,request_id,input_sha256,status,response_status,response,created_at,expires_at) VALUES($1,'gc_test',$2,$4,'completed',200,'{}',now()-interval '2 days',now()-interval '1 minute'),($1,'gc_test',$3,$4,'completed',200,'{}',now(),now()+interval '1 day')`, [target.id, expiredReq, activeReq, sha]);
+        expect(await collectGarbage(pool(), storage)).toBe(0);
+        const remainingThrottles = (await pool().query("SELECT key FROM exam_app.login_throttle WHERE key IN ('gc-expired-key','gc-active-key')")).rows.map(r => r.key);
+        expect(remainingThrottles).toEqual(['gc-active-key']);
+        const remainingSessions = (await pool().query('SELECT id FROM exam_app.auth_sessions WHERE id=ANY($1::uuid[]) ORDER BY id', [[expiredSession, revokedOldSession, revokedFreshSession, activeSession]])).rows.map(r => r.id);
+        expect(remainingSessions).toEqual([revokedFreshSession, activeSession].sort());
+        const remainingReqs = (await pool().query("SELECT request_id FROM exam_app.idempotency_requests WHERE actor_id=$1 AND operation='gc_test'", [target.id])).rows.map(r => r.request_id);
+        expect(remainingReqs).toEqual([activeReq]);
+    });
     it('regression: a transient result insert failure must preserve the generated answer', async () => {
         const child = await createUser(pool(), admin, { username: 'review_persist', displayName: 'Review persist', password: 'synthetic-password-123', roles: ['student'] }, password);
         const assigned = await createAssignment(pool(), admin, { sittingId, studentId: child.id });
@@ -2410,7 +2457,7 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
                 expect(Math.abs(statusBox.x+statusBox.width/2-headBox.x-headBox.width/2)).toBeLessThanOrEqual(2);expect(logo.x+logo.width).toBeLessThanOrEqual(statusBox.x);expect(statusBox.x+statusBox.width).toBeLessThanOrEqual(tools.x);
                 expect(await page.getByRole('region',{name:'题目状态总览'}).count()).toBe(0);expect(capture.y).toBeLessThan(400);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
                 await page.screenshot({path:join(screens,`header-${engine}-${width}-${theme}.png`),animations:'disabled'});
-                await header.getByRole('button',{name:'账户菜单',exact:true}).click();const menu=page.getByRole('menu',{name:'账户',exact:true});await menu.waitFor();expect(await menu.getByRole('menuitem',{name:'考试记录',exact:true}).isVisible()).toBe(true);expect(await menu.evaluate(el=>el.getBoundingClientRect().right<=innerWidth)).toBe(true);
+                await header.getByRole('button',{name:'账户菜单',exact:true}).click();const menu=page.getByRole('menu',{name:'账户',exact:true});await menu.waitFor();expect(await menu.locator('.account-summary').getByText(student.displayName,{exact:true}).isVisible()).toBe(true);expect(await menu.locator('.account-summary').getByText(student.username,{exact:true}).isVisible()).toBe(true);expect(await menu.getByRole('menuitem',{name:'考试记录',exact:true}).isVisible()).toBe(true);expect(await menu.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth;})).toBe(true);
                 await page.screenshot({path:join(screens,`account-${engine}-${width}-${theme}.png`),animations:'disabled'});await page.keyboard.press('Escape');expect(await header.getByRole('button',{name:'账户菜单',exact:true}).evaluate(el=>el===document.activeElement)).toBe(true);
             }
             await page.setViewportSize({width:390,height:844});await page.getByRole('button',{name:'考试状态',exact:true}).click();const state=page.getByRole('dialog',{name:'考试状态',exact:true});await state.getByText(current.title,{exact:true}).waitFor();expect(await state.getByLabel('考试用时').count()).toBe(0);await page.screenshot({path:join(screens,`status-${engine}.png`),animations:'disabled'});
@@ -2544,8 +2591,13 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
         expect(response.status).toBe(404);expect(await one(pool(),z.coerce.number(),"SELECT count(*) AS value FROM exam_app.users WHERE username='audit_created_after_revoke'")).toBe(0);
     });
     for(const engine of ['chrome','webkit'] as const)it(`boundary: empty final issue page must recover to existing unresolved items in ${engine}`,async()=>{
-        const item=await (await import('@solveflow/db')).issueQueue(pool(),admin,{limit:1});if(!item.items[0])throw new Error('AUDIT_MISSING_ISSUE');
-        const example=item.items[0];if(!example)throw new Error('NO_ISSUE');const items=Array.from({length:31},(_,i)=>({...example,id:randomUUID(),studentName:'游标回归 '+i}));let reduced=false;
+        const { ExamIssueQueueItemSchema } = await import('@solveflow/contracts/managed-exam');
+        const items = Array.from({ length: 31 }, (_, i) => ExamIssueQueueItemSchema.parse({
+            id: randomUUID(), slotId: randomUUID(), moduleId: randomUUID(), moduleTitle: '数学',
+            position: i + 1, revision: 1, reason: 'answer_failed', openedAt: new Date().toISOString(),
+            attemptId: randomUUID(), studentId: randomUUID(), studentName: '游标回归 ' + i, title: '合成考试',
+        }));
+        let reduced = false;
         const bundle=await browserHarness(`import{createRoot}from'react-dom/client';import{IssueQueue}from'./src/browser/issue-queue.tsx';createRoot(document.getElementById('root')).render(<IssueQueue onOpen={()=>{}}/>);`);
         const browser=await(engine==='chrome'?chromium.launch({executablePath:'/usr/bin/google-chrome'}):webkit.launch());
         try{const page=await browser.newPage({viewport:{width:390,height:844}});await page.route('http://127.0.0.1:3199/**',route=>{

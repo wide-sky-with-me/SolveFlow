@@ -1,3 +1,4 @@
+// Decision: .agents/notes/implemented/architecture/2026-12-03-login-throttle-and-auth-gc.md
 // Decision: .agents/notes/implemented/architecture/2026-11-04-managed-exam-audit-fixes.md
 import type { Pool } from 'pg';
 import { z } from 'zod';
@@ -48,5 +49,8 @@ export async function collectGarbage(pool: Pool, storage: ExamStorage) {
         }
     }
     await tx(pool, async (c) => { await c.query(`UPDATE exam_app.attempt_streams s SET min_retained_seq=greatest(min_retained_seq,coalesce((SELECT max(seq) FROM exam_app.attempt_events e WHERE e.attempt_id=s.attempt_id AND e.created_at<now()-interval '7 days' AND e.seq<=s.last_seq-100),0))`); await c.query('DELETE FROM exam_app.attempt_events e USING exam_app.attempt_streams s WHERE e.attempt_id=s.attempt_id AND e.seq<=s.min_retained_seq'); });
+    await pool.query(`DELETE FROM exam_app.login_throttle WHERE key IN (SELECT key FROM exam_app.login_throttle WHERE window_start<now()-interval '1 day' LIMIT 500)`);
+    await pool.query(`DELETE FROM exam_app.auth_sessions WHERE id IN (SELECT id FROM exam_app.auth_sessions WHERE expires_at<now() OR revoked_at<now()-interval '1 hour' LIMIT 500)`);
+    await pool.query(`DELETE FROM exam_app.idempotency_requests WHERE (actor_id,operation,request_id) IN (SELECT actor_id,operation,request_id FROM exam_app.idempotency_requests WHERE expires_at<now() LIMIT 500)`);
     return deleted;
 }
