@@ -1,3 +1,4 @@
+// Decision: .agents/notes/implemented/rendering/2026-12-05-multiline-display-math-delimiters.md
 // Decision: .agents/notes/implemented/rendering/2026-11-05-managed-student-presentation.md
 /** Knowledge text sometimes quotes formulas as inline code; other code stays literal. */
 function inlineMathCode(part: string): string {
@@ -18,7 +19,6 @@ function inlineMathCode(part: string): string {
 export function normalizeMathDelimiters(text: string, options: { inlineMathCode?: boolean; bareArithmetic?: boolean } = {}): string {
   return text.split(/(`{3,}[\s\S]*?`{3,}|~{3,}[\s\S]*?~{3,}|`+[^`\n]*`+)/g).map((part, index) => index % 2 ? options.inlineMathCode ? inlineMathCode(part) : part
     : normalizePlain(part.replace(/\\\[([\s\S]*?)\\\]/g, (_match, latex: string) => `\n$$\n${latex.trim()}\n$$\n`)
-      .replace(/\$\$([^\n]+?)\$\$/g, (_match, latex: string) => `\n$$\n${latex.trim()}\n$$\n`)
       .replace(/\\\(([^\n]*?)\\\)/g, (_match, latex: string) => `$${latex}$`), options.bareArithmetic ?? false)).join("");
 }
 
@@ -42,7 +42,20 @@ function normalizeDollars(text: string): string {
     if (end >= text.length) { result += text.slice(i); break; }
     // remark-math closes math even at an escaped dollar. This equivalent
     // KaTeX character command has no dollar delimiter to confuse Markdown.
-    result += delimiter + body.replace(/\\\$/g, '\\text{\\char36}') + delimiter;
+    const escaped = body.replace(/\\\$/g, '\\text{\\char36}');
+    if (delimiter === '$$') {
+      const trimmed = escaped.trim();
+      const isolated = (i === 0 || text[i - 1] === '\n') && text[i + 2] === '\n' && text[end - 1] === '\n' && (end + 2 >= text.length || text[end + 2] === '\n');
+      if (trimmed && !isolated) {
+        const prefix = result.endsWith('\n') ? '' : '\n';
+        const suffix = text[end + delimiter.length] === '\n' ? '' : '\n';
+        result += `${prefix}$$\n${trimmed}\n$$${suffix}`;
+      } else {
+        result += delimiter + escaped + delimiter;
+      }
+    } else {
+      result += delimiter + escaped + delimiter;
+    }
     i = end + delimiter.length;
   }
   return result;

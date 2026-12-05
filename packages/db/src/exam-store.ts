@@ -1,3 +1,4 @@
+// Decision: .agents/notes/implemented/architecture/2026-12-05-student-single-session-idle-expiry.md
 // Decision: .agents/notes/implemented/architecture/2026-12-03-login-throttle-and-auth-gc.md
 // Decision: .agents/notes/implemented/architecture/2026-11-09-managed-backend-performance.md
 // Decision: .agents/notes/implemented/architecture/2026-11-04-managed-exam-audit-fixes.md
@@ -97,15 +98,54 @@ export async function recordLoginFailure(pool: pg.Pool, address: string, usernam
     const keys = ['ip-fail:' + hash(address), 'ip-user:' + hash(address + '\0' + normalized), 'user:' + hash(normalized)];
     await pool.query(`INSERT INTO exam_app.login_throttle(key,window_start,attempts) SELECT k,now(),1 FROM unnest($1::text[]) AS k ORDER BY k ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN exam_app.login_throttle.window_start>now()-interval '15 minutes' THEN exam_app.login_throttle.attempts+1 ELSE 1 END,window_start=CASE WHEN exam_app.login_throttle.window_start>now()-interval '15 minutes' THEN exam_app.login_throttle.window_start ELSE now() END`, [keys]);
 }
+export const EXAM_SESSION_IDLE_SECONDS = 24 * 3600;
+export const isStudentOnly = (user: ExamUser) => user.roles.length === 1 && user.roles[0] === 'student';
 export async function createSession(pool: pg.Pool, user: ExamUser, expectedAuthVersion: number) {
     const token = randomBytes(32).toString('base64url');
-    const expiresAt = new Date(Date.now() + 12 * 3600000).toISOString();
-    const inserted = await pool.query(`INSERT INTO exam_app.auth_sessions(id,user_id,token_hash,auth_version,scope,expires_at) SELECT $1,id,decode($2,'hex'),auth_version,'account',$3 FROM exam_app.users WHERE id=$4 AND state='active' AND auth_version=$5`, [randomUUID(), hash(token), expiresAt, user.id, expectedAuthVersion]);
-    if (inserted.rowCount !== 1)
-        throw new ExamError(401, 'LOGIN_FAILED', '用户名或密码不正确。');
-    return { token, expiresAt };
+    return tx(pool, async (c) => {
+        const locked = await c.query(`SELECT id FROM exam_app.users WHERE id=$1 AND state='active' AND auth_version=$2 FOR UPDATE`, [user.id, expectedAuthVersion]);
+        if (locked.rowCount !== 1)
+            throw new ExamError(401, 'LOGIN_FAILED', '用户名或密码不正确。');
+        if (isStudentOnly(user)) {
+            const occupied = await one(c, z.boolean(), `SELECT EXISTS(SELECT 1 FROM exam_app.auth_sessions WHERE user_id=$1 AND auth_version=$2 AND revoked_at IS NULL AND expires_at>now()) AS value`, [user.id, expectedAuthVersion]);
+            if (occupied)
+                throw new ExamError(409, 'SESSION_OCCUPIED', '该账号已在其他设备登录，不能同时登录。请先在原设备退出，或联系老师重置登录。');
+        }
+        const sessionId = randomUUID();
+        const expiresAt = await one(c, z.coerce.date().transform(v => v.toISOString()), `INSERT INTO exam_app.auth_sessions(id,user_id,token_hash,auth_version,scope,expires_at) VALUES($1,$2,decode($3,'hex'),$4,'account',now()+interval '24 hours') RETURNING expires_at AS value`, [sessionId, user.id, hash(token), expectedAuthVersion]);
+        await audit(c, user.id, 'auth.login', sessionId, 'session');
+        return { token, expiresAt };
+    });
 }
-export async function authenticate(pool: pg.Pool, token: string | undefined) {
+export async function logoutSession(pool: pg.Pool, userId: string, token: string) {
+    await tx(pool, async (c) => {
+        const revoked = (await rows(c, z.uuid(), `UPDATE exam_app.auth_sessions SET revoked_at=now() WHERE user_id=$1 AND token_hash=decode($2,'hex') AND revoked_at IS NULL RETURNING id AS value`, [userId, hash(token)]))[0];
+        if (revoked)
+            await audit(c, userId, 'auth.logout', revoked, 'session');
+    });
+}
+export async function forceLogoutUser(pool: pg.Pool, actor: ExamUser, targetUserId: string) {
+    if (!actor.roles.some(role => role === 'admin' || role === 'manager' || role === 'support'))
+        throw forbidden();
+    return tx(pool, async (c) => {
+        const current = await lockActor(c, actor);
+        if (targetUserId === current.id)
+            throw conflict('不能强制下线当前自己的账号，请使用退出登录。');
+        await c.query('SELECT id FROM exam_app.users WHERE id=$1 FOR UPDATE', [targetUserId]);
+        const target = await userById(c, targetUserId);
+        if (!isAdmin(current)) {
+            if (!target.roles.includes('student') || target.roles.some(role => role !== 'student'))
+                throw forbidden();
+            const allowed = await one(c, z.boolean(), `SELECT EXISTS(SELECT 1 FROM exam_app.users u WHERE u.id=$1 AND (($2::boolean AND (u.created_by=$3 OR EXISTS(SELECT 1 FROM exam_app.exam_assignments a JOIN exam_app.exam_sittings s ON s.id=a.sitting_id WHERE a.student_id=u.id AND s.manager_id=$3))) OR ($4::boolean AND EXISTS(SELECT 1 FROM exam_app.exam_assignments a JOIN exam_app.staff_assignments f ON f.assignment_id=a.id WHERE a.student_id=u.id AND f.staff_id=$3 AND f.revoked_at IS NULL)))) AS value`, [targetUserId, current.roles.includes('manager'), current.id, current.roles.includes('support')]);
+            if (!allowed)
+                throw forbidden();
+        }
+        const res = await c.query(`UPDATE exam_app.auth_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, [targetUserId]);
+        await audit(c, current.id, 'auth.force-logout', targetUserId, 'user');
+        return { ok: true as const, revokedCount: res.rowCount ?? 0 };
+    });
+}
+export async function authenticateSession(pool: pg.Pool, token: string | undefined) {
     if (!token || !/^[\w-]{43}$/.test(token))
         throw new ExamError(401, 'UNAUTHORIZED', '请先登录。');
     const sessionSchema = z.strictObject({ user: ExamUserSchema, expiresAt: z.coerce.date().transform(v => v.toISOString()) });
@@ -114,11 +154,15 @@ export async function authenticate(pool: pg.Pool, token: string | undefined) {
     const found = (await rows(pool, sessionSchema.extend({ touch: z.boolean() }), `SELECT jsonb_build_object('user',${userJson},'expiresAt',s.expires_at,'touch',s.last_seen_at<=now()-interval '5 seconds') AS value FROM exam_app.auth_sessions s JOIN exam_app.users u ON ${predicate}`, params))[0];
     if (!found)
         throw new ExamError(401, 'UNAUTHORIZED', '登录已失效，请重新登录。');
-    if (!found.touch) return { user: found.user, expiresAt: found.expiresAt };
+    if (!found.touch) return { user: found.user, expiresAt: found.expiresAt, renewed: false };
     // Recheck revocation after any lock wait. Concurrent readers may already have touched it.
-    const touched = (await rows(pool, sessionSchema, `UPDATE exam_app.auth_sessions s SET last_seen_at=now() FROM exam_app.users u WHERE ${predicate} AND s.last_seen_at<=now()-interval '5 seconds' RETURNING jsonb_build_object('user',${userJson},'expiresAt',s.expires_at) AS value`, params))[0];
-    if (touched) return touched;
+    const touched = (await rows(pool, sessionSchema, `UPDATE exam_app.auth_sessions s SET last_seen_at=now(),expires_at=now()+interval '24 hours' FROM exam_app.users u WHERE ${predicate} AND s.last_seen_at<=now()-interval '5 seconds' RETURNING jsonb_build_object('user',${userJson},'expiresAt',s.expires_at) AS value`, params))[0];
+    if (touched) return { ...touched, renewed: true };
     const current = (await rows(pool, sessionSchema, `SELECT jsonb_build_object('user',${userJson},'expiresAt',s.expires_at) AS value FROM exam_app.auth_sessions s JOIN exam_app.users u ON ${predicate}`, params))[0];
     if (!current) throw new ExamError(401, 'UNAUTHORIZED', '登录已失效，请重新登录。');
-    return current;
+    return { ...current, renewed: false };
+}
+export async function authenticate(pool: pg.Pool, token: string | undefined) {
+    const current = await authenticateSession(pool, token);
+    return { user: current.user, expiresAt: current.expiresAt };
 }

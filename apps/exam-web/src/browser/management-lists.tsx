@@ -1,10 +1,11 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { z } from 'zod';
-import { ExamAssignmentPageSchema, ExamChoicePageSchema, ExamProgressPageSchema, ExamTemplatePageSchema, ExamUserPageSchema, type ExamUser, type ExamTemplate } from '@solveflow/contracts/managed-exam';
+import { ExamAssignmentPageSchema, ExamChoicePageSchema, ExamForceLogoutResultSchema, ExamProgressPageSchema, ExamTemplatePageSchema, ExamUserPageSchema, type ExamUser, type ExamTemplate } from '@solveflow/contracts/managed-exam';
 import { EXAM_LABELS } from '@solveflow/contracts/exam';
 import { Select, type SelectOption } from '@solveflow/web-ui/select';
 import { Icon } from '@solveflow/web-ui/icons';
-import { ErrorText, RefreshButton } from './components.js';
+import { api } from './api.js';
+import { Dialog, ErrorText, RefreshButton } from './components.js';
 import { TrackingCardsBoard } from './tracking-cards.js';
 import { RemoteSelect } from './remote-select.js';
 import { assignmentDisplay, formatExamWindow } from './exam-presentation.js';
@@ -32,8 +33,23 @@ function ListPanel<T>({schema,endpoint,label,search,filters=[],render,version=0,
     </section>;
 }
 
-export function UserList({admin,onEdit,onCreate,version}:{admin:boolean;onEdit:(user:ExamUser)=>void;onCreate:()=>void;version:number}) {
-    return <ListPanel schema={ExamUserPageSchema} endpoint="/admin/users/page" label="用户列表" search="搜索姓名或用户名" version={version} actions={<button className="primary" onClick={onCreate}><Icon name="plus"/>新建用户</button>} filters={[{key:'role',label:'身份',options:[{value:'',label:'全部身份'},...Object.entries(roles).map(([value,label])=>({value,label}))]},{key:'state',label:'用户状态',options:[{value:'',label:'全部状态'},...Object.entries(states).map(([value,label])=>({value,label}))]}]} render={items=><div className="table-wrap"><table><thead><tr><th>学生 / 用户</th><th>身份</th><th>状态</th><th>操作</th></tr></thead><tbody>{items.map(person=><tr key={person.id}><td><strong>{person.displayName}</strong><span className="table-sub">{person.username}</span></td><td>{person.roles.map(role=>roles[role]).join('、')}</td><td>{states[person.state]}</td><td>{admin&&person.state!=='archived'&&<button className="quiet" onClick={()=>onEdit(person)}>编辑</button>}</td></tr>)}</tbody></table></div>}/>;
+export function UserList({admin,currentUserId,onEdit,onCreate,version}:{admin:boolean;currentUserId?:string;onEdit:(user:ExamUser)=>void;onCreate:()=>void;version:number}) {
+    const [resetTarget,setResetTarget]=useState<ExamUser|null>(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
+    async function resetLogin(person:ExamUser) {
+        if(busy)return;
+        setBusy(true);setError('');setNotice('');
+        try{
+            const res=await api('/admin/users/'+person.id+'/logout',ExamForceLogoutResultSchema,{method:'POST'});
+            setResetTarget(null);
+            setNotice(res.revokedCount>0?`已重置 ${person.displayName} 的登录状态（清除 ${res.revokedCount} 个会话）。`:`${person.displayName} 当前无在线会话。`);
+        }catch(e){setError(e instanceof Error?e.message:'重置登录失败，请重试。');}
+        finally{setBusy(false);}
+    }
+    return <>
+      {notice&&<p className="review-sent feedback-tone-success" role="status">{notice}</p>}
+      <ListPanel schema={ExamUserPageSchema} endpoint="/admin/users/page" label="用户列表" search="搜索姓名或用户名" version={version} actions={<button className="primary" onClick={onCreate}><Icon name="plus"/>新建用户</button>} filters={[{key:'role',label:'身份',options:[{value:'',label:'全部身份'},...Object.entries(roles).map(([value,label])=>({value,label}))]},{key:'state',label:'用户状态',options:[{value:'',label:'全部状态'},...Object.entries(states).map(([value,label])=>({value,label}))]}]} render={items=><div className="table-wrap"><table><thead><tr><th>学生 / 用户</th><th>身份</th><th>状态</th><th>操作</th></tr></thead><tbody>{items.map(person=><tr key={person.id}><td><strong>{person.displayName}</strong><span className="table-sub">{person.username}</span></td><td>{person.roles.map(role=>roles[role]).join('、')}</td><td>{states[person.state]}</td><td>{admin&&person.state!=='archived'&&<button className="quiet" onClick={()=>onEdit(person)}>编辑</button>}{person.state==='active'&&person.id!==currentUserId&&(admin||person.roles.length===1&&person.roles[0]==='student')&&<button className="quiet" onClick={()=>{setResetTarget(person);setError('');setNotice('');}}>重置登录</button>}</td></tr>)}</tbody></table></div>}/>
+      {resetTarget&&<Dialog title="重置登录状态？" onClose={()=>{if(!busy)setResetTarget(null);}}><p>将强制下线 {resetTarget.displayName}（{resetTarget.username}）当前已登录的所有设备，使其可以重新登录。</p><ErrorText error={error}/><div className="dialog-footer"><button type="button" disabled={busy} onClick={()=>setResetTarget(null)}>取消</button><button type="button" className="primary" disabled={busy} onClick={()=>void resetLogin(resetTarget)}>{busy?'处理中…':'确认强制下线'}</button></div></Dialog>}
+    </>;
 }
 
 export function TrackingList({onWatch,initialScene=''}:{onWatch:(id:string)=>void;initialScene?:string}) {

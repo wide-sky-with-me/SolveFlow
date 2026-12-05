@@ -73,7 +73,9 @@ export function BatchMaterials({ runtime, batchId, onClose, onApplied }: { runti
       workbench={(rows, blocked, actions) => <>
         {!!error && <Notice text={error} error />}
         <BatchMaterialWorkbench rows={rows} targets={targets} assignments={assignments} busy={blocked} actions={actions}
-          onAssign={(id, ids) => setAssignments(current => ({ ...current, [id]: ids }))} onPreview={id => void preview(id)} />
+          onAssign={(id, ids) => setAssignments(current => ({ ...current, [id]: ids }))}
+          onAssignAll={next => setAssignments(current => ({ ...current, ...next }))}
+          onPreview={id => void preview(id)} />
       </>} />
     {view && <ImageViewer uri={view.uri} size={view} onClose={() => setView(null)} />}
   </>;

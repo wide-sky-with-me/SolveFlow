@@ -69,6 +69,8 @@ describe.skipIf(!url)('non-choice answer highlights and overview',()=>{
     const legacy=ExamAttemptSchema.parse(await(await service.app.request(path,{headers:{cookie:own}})).json());expect(legacy.slots[0]?.presentation).not.toHaveProperty('responseValue');
     const current=ExamAttemptSchema.parse(await(await service.app.request(path,{headers:{cookie:own,...header}})).json());expect(current.slots[0]?.presentation?.responseValue).toBe('29');
     expect((await service.app.request(path,{headers:{cookie:other,...header}})).status).toBe(404);
+    await service.app.request(origin+'/api/v2/auth/logout',{method:'POST',headers:{origin,cookie:own}});
+    await service.app.request(origin+'/api/v2/auth/logout',{method:'POST',headers:{origin,cookie:other}});
   });
   for(const engine of ['chrome','webkit']as const)it(`shows numeric and text values in the answer and overview in ${engine}`,async()=>{
     const state=await snapshot(pool(),student,attemptId),first=state.slots[0];if(!first)throw new Error('NO_FIRST');
@@ -106,7 +108,7 @@ describe.skipIf(!url)('non-choice answer highlights and overview',()=>{
       await page.getByRole('button',{name:'下一题',exact:true}).click();await browserExpect(fill).toHaveText('41');
       await page.getByRole('button',{name:'总览',exact:true}).click();await overview.getByRole('button',{name:'第8题',exact:true}).click();await browserExpect(fill).toHaveText('[test](https://example.invalid)');expect(await fill.getByRole('link').count()).toBe(0);
       expect(errors).toEqual([]);
-    }finally{await context.close();await browser.close();}
+    }finally{await context.request.post(origin+'/api/v2/auth/logout',{headers:{origin}}).catch(()=>{});await context.close();await browser.close();}
   },35000);
   for(const engine of ['chrome','webkit']as const)it(`teacher summary matches student values without reusing the old AI value after manual review in ${engine}`,async()=>{
     const browser=await(engine==='chrome'?chromium.launch({executablePath:'/usr/bin/google-chrome'}):webkit.launch()),context=await browser.newContext({viewport:{width:1440,height:1000}}),page=await context.newPage(),errors:string[]=[];
@@ -128,7 +130,7 @@ describe.skipIf(!url)('non-choice answer highlights and overview',()=>{
       await monitor.getByRole('button',{name:'数学 · 第5题',exact:true}).click();await browserExpect(summary.locator('.answer-fill')).toHaveText('41');await browserExpect(summary).toContainText('老师已确认');
       await monitor.getByRole('button',{name:'数学 · 第3题',exact:true}).click();await browserExpect(summary.locator('.answer-fill')).toHaveText('-3/2');expect(await summary.locator('.answer-fill').evaluate(el=>getComputedStyle(el).backgroundColor)).toBe('rgb(50, 42, 29)');
       expect(errors).toEqual([]);
-    }finally{await context.close();await browser.close();}
+    }finally{await context.request.post(origin+'/api/v2/auth/logout',{headers:{origin}}).catch(()=>{});await context.close();await browser.close();}
   },30000);
   it('never carries a structured value from a replaced material/run into a new answer',async()=>{
     const old=(await snapshot(pool(),student,attemptId,{answerValues:true})).slots[6];if(!old)throw new Error('NO_RETAKE_SLOT');expect(old.presentation?.responseValue).toBe('7');

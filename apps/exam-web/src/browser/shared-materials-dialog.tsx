@@ -1,0 +1,285 @@
+import './shared-materials.css';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { EXAM_MATERIAL_COUNT, EXAM_SOURCE_IMAGE_BYTES, ExamSharedMaterialsResultSchema, type ExamAttempt } from '@solveflow/contracts/managed-exam';
+import { MAX_SOURCE_IMAGE_BYTES } from '@solveflow/image-input/formats';
+import { browserImage, IMAGE_INPUT_ACCEPT } from '@solveflow/image-input';
+import { Icon } from '@solveflow/web-ui/icons';
+import { api, idResponse, post } from './api.js';
+import { Dialog, ErrorText } from './components.js';
+import { newRequestId } from './request-id.js';
+
+type DraftPhoto = { id: string; file: File; url: string; assetId: string | null };
+
+export function SharedMaterialsDialog({ attempt, initialModuleId, initialSlotId, onClose, onApplied }: {
+    attempt: ExamAttempt;
+    initialModuleId?: string | undefined;
+    initialSlotId?: string | undefined;
+    onClose: () => void;
+    onApplied: (message: string) => void;
+}) {
+    const [photos, setPhotos] = useState<DraftPhoto[]>([]);
+    const [groupMode, setGroupMode] = useState(true);
+    const [activePhotoId, setActivePhotoId] = useState<string | null>(null);
+    const [groupSlotIds, setGroupSlotIds] = useState<string[]>(() => initialSlotId ? [initialSlotId] : []);
+    const [slotIdsByPhoto, setSlotIdsByPhoto] = useState<Record<string, string[]>>({});
+    const [moduleId, setModuleId] = useState<string>(() => initialModuleId ?? attempt.modules[0]?.id ?? '');
+    const [rangeFrom, setRangeFrom] = useState<number>(1);
+    const [rangeTo, setRangeTo] = useState<number>(1);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const fileInput = useRef<HTMLInputElement>(null);
+    const submitRequestId = useRef<string>(newRequestId());
+    const photosRef = useRef<DraftPhoto[]>([]);
+    photosRef.current = photos;
+    useEffect(() => () => { for (const p of photosRef.current) URL.revokeObjectURL(p.url); }, []);
+
+    const moduleSlots = useMemo(
+        () => attempt.slots.filter(s => s.moduleId === moduleId).sort((a, b) => a.position - b.position),
+        [attempt.slots, moduleId],
+    );
+    useEffect(() => {
+        if (!moduleSlots.length) return;
+        const first = moduleSlots[0]!.position;
+        const last = moduleSlots[moduleSlots.length - 1]!.position;
+        setRangeFrom(first);
+        setRangeTo(Math.min(last, first + 4));
+    }, [moduleId, moduleSlots.length]);
+
+    const currentPhoto = photos.find(p => p.id === activePhotoId) ?? photos[0] ?? null;
+    const currentSelected = useMemo(() => {
+        if (groupMode) return new Set(groupSlotIds);
+        return new Set(currentPhoto ? (slotIdsByPhoto[currentPhoto.id] ?? []) : []);
+    }, [groupMode, groupSlotIds, currentPhoto, slotIdsByPhoto]);
+
+    function updateSelected(nextIds: string[]) {
+        submitRequestId.current = newRequestId();
+        if (groupMode) {
+            setGroupSlotIds(nextIds);
+        } else if (currentPhoto) {
+            setSlotIdsByPhoto(prev => ({ ...prev, [currentPhoto.id]: nextIds }));
+        }
+    }
+
+    function toggleSlot(slotId: string) {
+        if (busy) return;
+        const next = new Set(currentSelected);
+        if (next.has(slotId)) next.delete(slotId); else next.add(slotId);
+        updateSelected(attempt.slots.filter(s => next.has(s.id)).map(s => s.id));
+    }
+
+    function applyRange(select: boolean) {
+        if (busy || !moduleSlots.length) return;
+        const lo = Math.min(rangeFrom, rangeTo);
+        const hi = Math.max(rangeFrom, rangeTo);
+        const next = new Set(currentSelected);
+        for (const s of moduleSlots) {
+            if (s.position >= lo && s.position <= hi) {
+                if (select) next.add(s.id); else next.delete(s.id);
+            }
+        }
+        updateSelected(attempt.slots.filter(s => next.has(s.id)).map(s => s.id));
+    }
+
+    function clearModule() {
+        if (busy) return;
+        const inModule = new Set(moduleSlots.map(s => s.id));
+        updateSelected([...currentSelected].filter(id => !inModule.has(id)));
+    }
+
+    function copyPreviousPhoto() {
+        if (busy || groupMode || !currentPhoto) return;
+        const idx = photos.findIndex(p => p.id === currentPhoto.id);
+        const prev = idx > 0 ? photos[idx - 1] : null;
+        if (!prev) return;
+        const prevIds = slotIdsByPhoto[prev.id] ?? [];
+        updateSelected([...prevIds]);
+    }
+
+    function switchMode(nextGroup: boolean) {
+        if (busy || nextGroup === groupMode) return;
+        submitRequestId.current = newRequestId();
+        if (nextGroup) {
+            const union = new Set<string>(groupSlotIds);
+            for (const p of photos) for (const id of slotIdsByPhoto[p.id] ?? []) union.add(id);
+            setGroupSlotIds(attempt.slots.filter(s => union.has(s.id)).map(s => s.id));
+        } else {
+            const nextMap: Record<string, string[]> = {};
+            for (const p of photos) nextMap[p.id] = [...(slotIdsByPhoto[p.id]?.length ? slotIdsByPhoto[p.id]! : groupSlotIds)];
+            setSlotIdsByPhoto(nextMap);
+        }
+        setGroupMode(nextGroup);
+    }
+
+    function openPicker(camera: boolean) {
+        if (busy || !fileInput.current) return;
+        fileInput.current.value = '';
+        fileInput.current.multiple = !camera;
+        if (camera) fileInput.current.setAttribute('capture', 'environment');
+        else fileInput.current.removeAttribute('capture');
+        fileInput.current.click();
+    }
+
+    async function handleFiles(files: File[]) {
+        if (!files.length || busy) return;
+        if (photos.length + files.length > EXAM_MATERIAL_COUNT) {
+            setError(`单次最多添加 ${EXAM_MATERIAL_COUNT} 张共享材料。`);
+            return;
+        }
+        if (files.some(f => f.size > MAX_SOURCE_IMAGE_BYTES)) {
+            setError('单张原图不能超过 32MiB。');
+            return;
+        }
+        setBusy(true); setError('');
+        const prepared: DraftPhoto[] = [];
+        try {
+            for (const file of files) {
+                const source = await browserImage(file, { maxBytes: MAX_SOURCE_IMAGE_BYTES, maxPixels: 20_000_000 });
+                const upload = source === file ? file : new File([source], file.name.replace(/\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg', lastModified: file.lastModified });
+                if (upload.size > EXAM_SOURCE_IMAGE_BYTES) throw new Error('转换后的图片超过 10MiB，请先缩小。');
+                prepared.push({ id: newRequestId(), file: upload, url: URL.createObjectURL(upload), assetId: null });
+            }
+            submitRequestId.current = newRequestId();
+            setPhotos(prev => [...prev, ...prepared]);
+            if (!activePhotoId && prepared[0]) setActivePhotoId(prepared[0].id);
+            if (!groupMode) {
+                setSlotIdsByPhoto(prev => {
+                    const next = { ...prev };
+                    for (const p of prepared) next[p.id] = [...groupSlotIds];
+                    return next;
+                });
+            }
+        } catch (e) {
+            for (const p of prepared) URL.revokeObjectURL(p.url);
+            setError(e instanceof Error ? e.message : '图片处理失败。');
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    function removePhoto(photo: DraftPhoto) {
+        if (busy) return;
+        URL.revokeObjectURL(photo.url);
+        submitRequestId.current = newRequestId();
+        setPhotos(prev => prev.filter(p => p.id !== photo.id));
+        setSlotIdsByPhoto(prev => { const next = { ...prev }; delete next[photo.id]; return next; });
+        if (activePhotoId === photo.id) setActivePhotoId(null);
+    }
+
+    const stats = useMemo(() => {
+        const allTargetIds = new Set<string>();
+        if (groupMode) {
+            for (const id of groupSlotIds) allTargetIds.add(id);
+        } else {
+            for (const p of photos) for (const id of slotIdsByPhoto[p.id] ?? []) allTargetIds.add(id);
+        }
+        let photographed = 0, unphotographed = 0;
+        for (const s of attempt.slots) {
+            if (!allTargetIds.has(s.id)) continue;
+            if (s.revision > 0) photographed++; else unphotographed++;
+        }
+        const unboundPhotos = groupMode ? (groupSlotIds.length ? 0 : photos.length) : photos.filter(p => !(slotIdsByPhoto[p.id]?.length)).length;
+        return { totalTargets: allTargetIds.size, photographed, unphotographed, unboundPhotos };
+    }, [attempt.slots, groupMode, groupSlotIds, photos, slotIdsByPhoto]);
+
+    const canSubmit = !busy && photos.length > 0 && stats.totalTargets > 0 && stats.unboundPhotos === 0;
+
+    async function submit() {
+        if (!canSubmit) return;
+        setBusy(true); setError('');
+        try {
+            const uploadedIds = new Map<string, string>();
+            for (const photo of photos) {
+                if (!photo.assetId) {
+                    try {
+                        const result = await api('/attempts/' + attempt.id + '/materials/images', idResponse, {
+                            method: 'POST',
+                            headers: { 'content-type': photo.file.type || 'image/jpeg', 'x-request-id': photo.id },
+                            body: photo.file,
+                        });
+                        photo.assetId = result.id;
+                    } catch (e) {
+                        photo.id = newRequestId();
+                        throw e;
+                    }
+                }
+                uploadedIds.set(photo.id, photo.assetId);
+            }
+            const items = groupMode
+                ? [{ assetIds: photos.map(p => uploadedIds.get(p.id)!), slotIds: groupSlotIds }]
+                : photos.map(p => ({ assetIds: [uploadedIds.get(p.id)!], slotIds: slotIdsByPhoto[p.id] ?? [] }));
+            const result = await api('/attempts/' + attempt.id + '/shared-materials', ExamSharedMaterialsResultSchema, post({
+                requestId: submitRequestId.current,
+                items,
+            }));
+            const parts: string[] = [];
+            if (result.queuedSlotIds.length) parts.push(`${result.queuedSlotIds.length} 题已补图重答`);
+            if (result.preattachedSlotIds.length) parts.push(`${result.preattachedSlotIds.length} 题已预挂待首拍合并`);
+            onApplied(parts.length ? `共享材料已保存：${parts.join('，')}。` : '共享材料已保存。');
+        } catch (e) {
+            setError(e instanceof Error ? e.message : '保存共享材料失败，请重试。');
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    const activeIndex = currentPhoto ? photos.findIndex(p => p.id === currentPhoto.id) : -1;
+
+    return <Dialog title="共享材料（一图/多图补多题）" className="shared-materials-dialog" size="wide" notice={error ? <ErrorText error={error}/> : null} onClose={() => { if (!busy) onClose(); }}>
+        <input ref={fileInput} type="file" accept={IMAGE_INPUT_ACCEPT} hidden onChange={e => { const files = Array.from(e.target.files ?? []); e.target.value = ''; void handleFiles(files); }}/>
+        <div className="shared-mode-bar">
+            <div className="shared-upload-actions">
+                <button type="button" className="primary" disabled={busy || photos.length >= EXAM_MATERIAL_COUNT} onClick={() => openPicker(true)}><Icon name="camera"/>拍照添加</button>
+                <button type="button" className="secondary" disabled={busy || photos.length >= EXAM_MATERIAL_COUNT} onClick={() => openPicker(false)}>相册选择（可多选）</button>
+            </div>
+            {photos.length > 1 && <div className="shared-upload-actions" role="group" aria-label="绑定方式">
+                <button type="button" className={groupMode ? 'secondary' : 'quiet'} aria-pressed={groupMode} disabled={busy} onClick={() => switchMode(true)}>整组同绑（{photos.length}张）</button>
+                <button type="button" className={!groupMode ? 'secondary' : 'quiet'} aria-pressed={!groupMode} disabled={busy} onClick={() => switchMode(false)}>逐图独立绑定</button>
+            </div>}
+        </div>
+        {photos.length > 0 && <div className="shared-thumbs">
+            {photos.map((photo, index) => {
+                const count = groupMode ? groupSlotIds.length : (slotIdsByPhoto[photo.id]?.length ?? 0);
+                const selected = !groupMode && currentPhoto?.id === photo.id;
+                return <div key={photo.id} className={'shared-thumb' + (selected ? ' active' : '') + (!count ? ' unbound' : '')} onClick={() => { if (!groupMode) setActivePhotoId(photo.id); }}>
+                    <img src={photo.url} alt={'共享材料' + (index + 1)}/>
+                    <span className="shared-thumb-meta">{groupMode ? `图 ${index + 1}` : count ? `图 ${index + 1} · ${count}题` : `图 ${index + 1} · 待选题`}</span>
+                    <button type="button" className="corner-delete" disabled={busy} aria-label={`移除第${index + 1}张共享材料`} onClick={e => { e.stopPropagation(); removePhoto(photo); }}>×</button>
+                </div>;
+            })}
+        </div>}
+        {!groupMode && currentPhoto && activeIndex > 0 && <div className="shared-mode-bar">
+            <span className="muted">当前正在为第 {activeIndex + 1} 张材料选题</span>
+            <button type="button" className="quiet" disabled={busy} onClick={copyPreviousPhoto}>沿用上一张题号</button>
+        </div>}
+        <nav className="module-steps" aria-label="选择模块">{attempt.modules.map(m => <button key={m.id} type="button" className={m.id === moduleId ? 'selected' : ''} disabled={busy} onClick={() => setModuleId(m.id)}><span className="module-title">{m.title}</span></button>)}</nav>
+        {moduleSlots.length > 0 && <>
+            <div className="shared-range-bar">
+                <span>区间快选：第</span>
+                <select aria-label="起始题号" value={rangeFrom} disabled={busy} onChange={e => setRangeFrom(Number(e.target.value))}>{moduleSlots.map(s => <option key={s.id} value={s.position}>{s.position}</option>)}</select>
+                <span>至第</span>
+                <select aria-label="结束题号" value={rangeTo} disabled={busy} onChange={e => setRangeTo(Number(e.target.value))}>{moduleSlots.map(s => <option key={s.id} value={s.position}>{s.position}</option>)}</select>
+                <span>题</span>
+                <button type="button" className="secondary" disabled={busy} onClick={() => applyRange(true)}>选中区间</button>
+                <button type="button" className="quiet" disabled={busy} onClick={() => applyRange(false)}>取消区间</button>
+                <button type="button" className="quiet" disabled={busy} onClick={clearModule}>清空本模块</button>
+            </div>
+            <div className="shared-slot-grid" role="group" aria-label="目标题号">
+                {moduleSlots.map(s => {
+                    const checked = currentSelected.has(s.id);
+                    const sub = s.revision > 0 ? '已拍' : s.pendingMaterials.length ? `预挂${s.pendingMaterials.length}` : '未拍';
+                    return <button key={s.id} type="button" aria-pressed={checked} className={'shared-slot-btn' + (checked ? ' selected' : '')} disabled={busy} onClick={() => toggleSlot(s.id)}>
+                        <span>{s.position}</span>
+                        <small>{sub}</small>
+                    </button>;
+                })}
+            </div>
+        </>}
+        <p className="shared-summary" role="status">
+            {photos.length === 0 ? '请先添加 1–7 张共享材料图，再勾选对应题号。' : stats.unboundPhotos > 0 ? `还有 ${stats.unboundPhotos} 张共享材料未绑定题号。` : `已选 ${photos.length} 张图 · 绑定 ${stats.totalTargets} 题（${stats.photographed} 题已拍将重答，${stats.unphotographed} 题未拍将预挂待首拍合并）`}
+        </p>
+        <div className="dialog-footer">
+            <button type="button" disabled={busy} onClick={onClose}>取消</button>
+            <button type="button" className="primary" disabled={!canSubmit} onClick={() => void submit()}>{busy ? '正在保存…' : '保存共享材料'}</button>
+        </div>
+    </Dialog>;
+}

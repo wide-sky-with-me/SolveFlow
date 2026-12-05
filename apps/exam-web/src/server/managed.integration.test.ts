@@ -45,7 +45,7 @@ const origin = 'http://127.0.0.1:3190';
 const legacyOwnerId = randomUUID();
 const outcome = () => SolveOutcomeSchema.parse({ schemaVersion: 1, status: 'completed', verified: false, verification: null, warning: null, verificationStatus: 'not_requested', candidate: { schemaVersion: 1, kind: 'answer', problem: { text: 'What is 2 + 2?', subject: 'math', uncertainties: [], response: { type: 'single-choice' }, options: [{ label: 'A', text: '3' }, { label: 'B', text: '4' }, { label: 'C', text: '5' }, { label: 'D', text: '6' }] }, selectedOptions: ['B'], answer: 'B. 4', steps: [], knowledgePoints: [], citationIds: [], clarificationQuestions: [] } });
 async function json(path: string, cookie = '', method = 'GET', body?: unknown) { return service.app.request('/api/v2' + path, { method, headers: { origin, cookie, 'x-test-ip': randomUUID(), ...body ? { 'content-type': 'application/json' } : {} }, ...body ? { body: JSON.stringify(body) } : {} }); }
-async function login(username: string) { const response = await json('/auth/login', '', 'POST', { username, password: 'synthetic-password-123' }); expect(response.status).toBe(200); ExamSessionSchema.parse(await response.json()); return response.headers.get('set-cookie')?.split(';')[0] ?? ''; }
+async function login(username: string) { await pool().query(`UPDATE exam_app.auth_sessions s SET revoked_at=now() FROM exam_app.users u WHERE s.user_id=u.id AND lower(u.username)=lower($1) AND s.revoked_at IS NULL`, [username]); const response = await json('/auth/login', '', 'POST', { username, password: 'synthetic-password-123' }); expect(response.status).toBe(200); ExamSessionSchema.parse(await response.json()); return response.headers.get('set-cookie')?.split(';')[0] ?? ''; }
 async function asset(slotId: string, user = student) { return (await upload(pool(), storage, user, slotId, randomUUID(), image)).id; }
 async function adminNavigate(page: Page, title: string) {
     await page.locator('nav[aria-label="管理导航"]').first().waitFor({state:'attached'});
@@ -132,7 +132,7 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
     it('keeps legacy migrations intact and resume does not duplicate slots', async () => {
         expect((await startAttempt(pool(), student, assignmentId)).id).toBe(attemptId);
         expect((await snapshot(pool(), student, attemptId)).slots).toHaveLength(5);
-        expect((await pool().query('SELECT count(*) FROM solveflow_migrations')).rows[0]?.count).toBe('12');
+        expect((await pool().query('SELECT count(*) FROM solveflow_migrations')).rows[0]?.count).toBe('14');
         expect((await pool().query('SELECT e.id,e.title,s.event_id FROM exam_app.exam_sittings s JOIN exam_app.exam_events e ON e.id=s.event_id WHERE s.id=$1', [sittingId])).rows[0]).toMatchObject({ id: sittingId, event_id: sittingId, title: '合成考试' });
         expect((await pool().query('SELECT count(*) FROM solveflow_migrations WHERE version<=7')).rows[0]?.count).toBe('7');
         expect((await pool().query('SELECT id FROM owners WHERE id=$1', [legacyOwnerId])).rowCount).toBe(1);
@@ -918,6 +918,7 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
         expect({ login: response.status, session: sessionResponse.status }).toEqual({ login: 401, session: 401 });
     });
     it('regression: clients behind the gateway must not share one 20-per-minute login quota', async () => {
+        await pool().query(`UPDATE exam_app.auth_sessions s SET revoked_at=now() FROM exam_app.users u WHERE s.user_id=u.id AND lower(u.username)='student_a' AND s.revoked_at IS NULL`);
         const local = createExamService({ pool: pool(), storage, origin, publicDir: root, trustedProxyCidrs: ['127.0.0.1/32'] });
         const http = serve({ fetch: local.app.fetch, hostname: '127.0.0.1', port: 0 });
         await new Promise<void>(r => http.listening ? r() : http.once('listening', () => r()));
@@ -926,7 +927,13 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
         try {
             for (let n = 0; n < 21; n++) {
                 const response = await fetch(`http://127.0.0.1:${address.port}/api/v2/auth/login`, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.' + (n+1) }, body: JSON.stringify({ username: 'student_a', password: 'synthetic-password-123' }) });
-                statuses.push(response.status); await response.arrayBuffer();
+                statuses.push(response.status);
+                const cookie = response.headers.get('set-cookie')?.split(';')[0] ?? '';
+                await response.arrayBuffer();
+                if (cookie) {
+                    const out = await fetch(`http://127.0.0.1:${address.port}/api/v2/auth/logout`, { method: 'POST', headers: { origin, cookie, 'x-forwarded-for': '203.0.113.' + (n+1) } });
+                    await out.arrayBuffer();
+                }
             }
                 expect(statuses).toEqual(Array.from({ length: 21 }, () => 200));
             const key = createHash('sha256').update('203.0.113.1').digest('hex');
@@ -949,6 +956,8 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
         }
         const normal = await attemptLogin('203.0.113.200', 'student_a', 'synthetic-password-123');
         expect(normal.status).toBe(200);
+        const normalCookie = normal.headers.get('set-cookie')?.split(';')[0] ?? '';
+        if (normalCookie) await service.app.request('/api/v2/auth/logout', { method: 'POST', headers: { origin, cookie: normalCookie } });
         // Even if the 1-minute burst window rolls over, the 20-failure IP remains locked within its 15-minute failure window.
         await pool().query("UPDATE exam_app.login_throttle SET window_start=now()-interval '2 minutes' WHERE key=$1", [createHash('sha256').update('198.51.100.11').digest('hex')]);
         expect((await attemptLogin('198.51.100.11', 'student_a', 'synthetic-password-123')).status).toBe(429);
@@ -2171,7 +2180,9 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
     },40000);
 
     for(const engine of ['chrome','webkit'] as const)it(`paging: management selectors and student history work in ${engine}`,async()=>{
-        const fixture=await getPagingFixture();let live:ReturnType<typeof createExamService>|undefined;
+        const fixture=await getPagingFixture();
+        await pool().query(`UPDATE exam_app.auth_sessions s SET revoked_at=now() FROM exam_app.users u WHERE s.user_id=u.id AND u.username='paging_user_1' AND s.revoked_at IS NULL`);
+        let live:ReturnType<typeof createExamService>|undefined;
         const server=serve({fetch:request=>live?live.app.fetch(request):new Response(null,{status:503}),hostname:'127.0.0.1',port:0});
         await new Promise<void>(resolve=>server.listening?resolve():server.once('listening',()=>resolve()));const address=server.address();if(!address||typeof address==='string'||!(server instanceof Server))throw new Error('NO_ADDRESS');const local='http://127.0.0.1:'+address.port;
         live=createExamService({pool:pool(),storage,origin:local,publicDir:join(process.cwd(),'apps/exam-web/dist/public'),clientAddress:()=> 'paging-ui-'+engine});
@@ -2253,6 +2264,7 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
             const teacherPage=await client(teacher.username);await teacherPage.getByRole('navigation',{name:'管理导航'}).getByRole('button',{name:'实时跟踪',exact:true}).click();await teacherPage.getByRole('button',{name:'查看',exact:true}).click();const monitor=teacherPage.getByRole('dialog').filter({has:teacherPage.locator('.monitor-tools')});
             await expect.poll(()=>monitor.innerText()).toContain('第2题');await monitor.getByRole('region',{name:'题目导航',exact:true}).getByRole('button',{name:'模块一 · 第1题',exact:true}).click();await monitor.getByRole('tab',{name:'手动作答',exact:true}).click();await monitor.getByLabel('确认答案',{exact:true}).fill('4');await monitor.getByLabel('处理意见',{exact:true}).fill('合成题图人工核对，答案为4。');await monitor.getByRole('button',{name:'保存并通知学生',exact:true}).click();
             await studentPage.getByRole('dialog',{name:'答案已更新',exact:true}).waitFor({timeout:10000});expect((await slotDetail(pool(),child,slot.id)).slot.presentation?.humanConfirmed).toBe(true);
+            await studentPage.evaluate(async()=>{await fetch('/api/v2/auth/logout',{method:'POST'});});
             const aliasPage=await client(child.username,true,domainOrigin);await aliasPage.getByRole('dialog',{name:'答案已更新',exact:true}).waitFor();expect((await aliasPage.context().cookies(domainOrigin)).some(c=>c.name==='solveflow_exam_http_trial'&&!c.secure)).toBe(true);
             const teacherCookie=(await teacherPage.context().cookies(publicOrigin)).find(c=>c.name==='solveflow_exam_http_trial');if(!teacherCookie)throw new Error('HTTP_TRIAL_COOKIE_MISSING');
             socket=new NodeWebSocket(backend.replace('http:','ws:')+'/ws',{headers:{origin:domainOrigin,cookie:teacherCookie.name+'='+teacherCookie.value}});

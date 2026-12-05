@@ -8,7 +8,7 @@ import { ExamClock, EndExamButton } from './exam-clock.js';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { z } from 'zod';
 import { MAX_ANSWER_CHARACTERS } from '@solveflow/contracts/agent';
-import { ExamDetailSchema, formatExamChoiceAnswer, type ExamAttempt } from '@solveflow/contracts/managed-exam';
+import { ExamDetailSchema, ExamForceLogoutResultSchema, formatExamChoiceAnswer, type ExamAttempt, type ExamSlot } from '@solveflow/contracts/managed-exam';
 import { overviewClass, overviewState, slotState } from './slot-state.js';
 import { SlotAnswerValue, SlotStateLegend } from './section-answers.js';
 import { RichText } from './rich-text.js';
@@ -23,6 +23,19 @@ import { ImageViewer } from './image-viewer.js';
 import { QuestionContent, QuestionImages } from './question-content.js';
 import { QuestionEvidence } from './question-evidence.js';
 import { ReviewModeTabs, type ReviewMode } from './review-mode-tabs.js';
+import { SharedMaterialsDialog } from './shared-materials-dialog.js';
+
+type SimState = 'planned' | 'applied' | 'unapplied' | 'manual' | null;
+function simulationSlotState(slot: ExamSlot): SimState {
+    if (slot.planAction !== 'simulate_alternative') return null;
+    if (slot.presentation?.humanConfirmed) return 'manual';
+    if (slot.presentation?.simulated) return 'applied';
+    if (slot.presentation) return 'unapplied';
+    return 'planned';
+}
+function formatChoiceList(list: readonly string[] | null | undefined) {
+    return list?.length ? list.join('/') : '—';
+}
 const activityLabels: Record<ExamAttempt['activity'][number]['action'], string> = { select_slot: '切换到', select_module: '进入', skip_slot: '跳过', skip_module: '跳过模块' };
 type Detail = z.infer<typeof ExamDetailSchema>;
 type ReviewDraft = { slotId: string; revision: number; runId: string | null; reviewId: string | null; requestId: string; answer: string; originalAnswer: string; note: string; options: string[]; choices: {options: {label:string; text:string}[]; multiple:boolean} | null };
@@ -40,6 +53,7 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
     const [navigationOpen, setNavigationOpen] = useState(true), [activityOpen, setActivityOpen] = useState(false), [preview, setPreview] = useState<string | null>(null);
     const [messageDraft,setMessageDraft]=useState<{slotId:string;revision:number;requestId:string;message:string}|null>(null);
     const [mode, setMode] = useState<ReviewMode>('ai'), [messageSent, setMessageSent] = useState(false);
+    const [onlySim, setOnlySim] = useState(false), [sharedOpen, setSharedOpen] = useState(false), [resetConfirm, setResetConfirm] = useState(false), [actionNotice, setActionNotice] = useState('');
     const navigationId = useId();
     const modeId = useId();
     const retryKey = useRef<{ key: string; id: string } | null>(null);
@@ -135,38 +149,100 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
         } catch (e) { setFailure(e instanceof Error ? e.message : '确认失败。'); }
         finally { setBusy(false); }
     }
+    async function resetStudentLogin() {
+        if (!attempt || busy) return;
+        setBusy(true); setFailure(''); setActionNotice('');
+        try {
+            const result = await api('/admin/users/' + attempt.studentId + '/logout', ExamForceLogoutResultSchema, { method: 'POST' });
+            setResetConfirm(false);
+            setActionNotice(result.revokedCount > 0 ? `已强制下线（清除 ${result.revokedCount} 个会话），学生现在可重新登录。` : '当前无活跃登录会话，学生可直接登录。');
+        } catch (e) {
+            setFailure(e instanceof Error ? e.message : '重置登录失败。');
+        } finally {
+            setBusy(false);
+        }
+    }
+    const plannedSimSlots = attempt?.slots.filter(s => s.planAction === 'simulate_alternative') ?? [];
+    const simCounts = plannedSimSlots.reduce((acc, s) => {
+        const st = simulationSlotState(s);
+        if (st) acc[st]++;
+        return acc;
+    }, { applied: 0, unapplied: 0, manual: 0, planned: 0 });
+    const moduleTitleById = new Map((attempt?.modules ?? []).map(m => [m.id, m.title]));
     return <Dialog className="monitor-dialog" actions={attempt && <div className="monitor-header-clock"><ExamClock timing={attempt.timing}/></div>} title={attempt?.studentName ?? '学生进度'} size="wide" notice={attempt && attempt.alerts.length > 0 && <VerificationAlerts attempt={attempt} disabled={busy||editing} onSelect={s => { if (!busy && !editing) setSlotId(s.id); }}/>} onClose={() => { if (!busy) onClose(); }}>
       <ErrorText error={error}/>
       {!attempt && !error && <p className="empty" role="status">正在同步学生进度…</p>}
       {attempt && <>
-        <div className="exam-session-tools monitor-session"><EndExamButton id={id} timing={attempt.timing} title={attempt.title} studentName={attempt.studentName} onEnded={refresh}/></div>
+        <div className="exam-session-tools monitor-session"><button type="button" className="quiet" disabled={busy} onClick={() => { setActionNotice(''); setResetConfirm(true); }}>重置登录</button><EndExamButton id={id} timing={attempt.timing} title={attempt.title} studentName={attempt.studentName} onEnded={refresh}/></div>
+        {actionNotice && <p className="review-sent feedback-tone-success" role="status">{actionNotice}</p>}
         <div className="monitor-overview">
           <div className="section-head"><span>{currentSlot ? "学生位置：" + currentModule?.title + " · 第" + currentSlot.position + "题" : attempt.title}</span>{currentSlot && <button className="quiet" disabled={busy||editing} onClick={() => setSlotId(currentSlot.id)}>定位当前题</button>}</div>
           <div className="monitor-counts">{[["已答", attempt.slots.filter(s => s.presentation).length], ["未拍", attempt.slots.filter(s => !s.revision).length], ["跳过", attempt.slots.filter(s => slotState(s).tone === 'skipped').length]].map(([label, count]) => <span key={label}>{label}<strong>{count}</strong></span>)}</div>
         </div>
+        {attempt.simulation && plannedSimSlots.length > 0 && <section className="simulation-summary" aria-label="控分落实情况">
+          <div className="simulation-summary-head">
+            <div className="simulation-summary-counts">
+              <span className="badge">错题模拟</span>
+              <span>计划错<strong>{plannedSimSlots.length}</strong></span>
+              <span>已生效<strong>{simCounts.applied}</strong></span>
+              <span>未生效<strong>{simCounts.unapplied}</strong></span>
+              <span>人工覆盖<strong>{simCounts.manual}</strong></span>
+              <span>待触发<strong>{simCounts.planned}</strong></span>
+            </div>
+            <button type="button" className={onlySim ? 'secondary' : 'quiet'} aria-pressed={onlySim} disabled={busy} onClick={() => setOnlySim(v => !v)}>{onlySim ? '显示全部题目' : '仅看控分题'}</button>
+          </div>
+          <details>
+            <summary>查看控分题目明细（{plannedSimSlots.length} 题）</summary>
+            <table className="simulation-ledger-table">
+              <thead><tr><th>题目</th><th>AI 原选</th><th>学生展示</th><th>状态</th></tr></thead>
+              <tbody>
+                {plannedSimSlots.map(s => {
+                    const st = simulationSlotState(s);
+                    const label = st === 'applied' ? '已生效模拟' : st === 'unapplied' ? '未生效回退' : st === 'manual' ? '人工覆盖' : '预埋待答';
+                    return <tr key={s.id}>
+                        <td><button type="button" className="quiet" disabled={busy || editing} onClick={() => setSlotId(s.id)}>{moduleTitleById.get(s.moduleId) ?? ''} · 第{s.position}题</button></td>
+                        <td>{formatChoiceList(s.originalSelectedOptions)}</td>
+                        <td>{s.presentation ? (s.presentation.selectedOptions?.length ? formatChoiceList(s.presentation.selectedOptions) : s.presentation.answer.slice(0, 24)) : '—'}</td>
+                        <td>{label}{s.presentation?.notAppliedReason ? `（${s.presentation.notAppliedReason}）` : ''}</td>
+                    </tr>;
+                })}
+              </tbody>
+            </table>
+          </details>
+        </section>}
         <div className="monitor-tools">
           <button className="secondary" disabled={busy} aria-expanded={navigationOpen} aria-controls={navigationId} onClick={()=>setNavigationOpen(open=>!open)}><Icon name="grid"/>题目导航</button>
+          <button className="quiet" disabled={busy} onClick={()=>{setActionNotice('');setSharedOpen(true);}}>共享材料</button>
           <button className="quiet" onClick={()=>setActivityOpen(true)}><Icon name="history"/>操作记录</button>
         </div>
-        {navigationOpen && <><SlotStateLegend/><section id={navigationId} className="question-nav monitor-navigation" aria-label="题目导航">{attempt.modules.map(m => <section key={m.id}><h3>{m.title}</h3><div className="slot-grid">{attempt.slots.filter(s => s.moduleId === m.id).map(s => {
-            const reason = attempt.alerts.find(a=>a.slotId===s.id)?.reason, state = overviewState(s, reason);
-            return <button key={s.id} aria-label={m.title+' · 第'+s.position+'题'} aria-current={s.id===slotId?'step':undefined} className={overviewClass(state)+(s.id===slotId?' current':'')} title={editing ? '有未提交内容，请先保存或取消' : state.detail} disabled={busy||editing} onClick={()=>setSlotId(s.id)}>{s.position}<SlotAnswerValue slot={s}/><span className="navigation-phase overview-phase"><span className="slot-state-dot" aria-hidden="true"/>{state.label}</span>{reason && <span className="section-answer-alert" aria-label="待处理">!</span>}</button>;
-        })}</div></section>)}</section></>}
+        {navigationOpen && <><SlotStateLegend/><section id={navigationId} className="question-nav monitor-navigation" aria-label="题目导航">{attempt.modules.map(m => {
+            const moduleSlots = attempt.slots.filter(s => s.moduleId === m.id && (!onlySim || s.planAction === 'simulate_alternative'));
+            if (onlySim && !moduleSlots.length) return null;
+            return <section key={m.id}><h3>{m.title}</h3><div className="slot-grid">{moduleSlots.map(s => {
+                const reason = attempt.alerts.find(a=>a.slotId===s.id)?.reason, state = overviewState(s, reason), sim = simulationSlotState(s);
+                const simClass = sim === 'applied' ? ' slot-sim-applied' : sim === 'unapplied' ? ' slot-sim-unapplied' : sim === 'planned' ? ' slot-sim-planned' : '';
+                const simTag = sim === 'applied' ? `模拟错${s.originalSelectedOptions?.length && s.presentation?.selectedOptions?.length ? ` ${s.originalSelectedOptions.join('/')}→${s.presentation.selectedOptions.join('/')}` : ''}` : sim === 'unapplied' ? '未生效' : sim === 'planned' ? '预埋' : sim === 'manual' ? '人工覆盖' : null;
+                return <button key={s.id} aria-label={m.title+' · 第'+s.position+'题'+(simTag?' · '+simTag:'')} aria-current={s.id===slotId?'step':undefined} className={overviewClass(state)+simClass+(s.id===slotId?' current':'')} title={editing ? '有未提交内容，请先保存或取消' : (simTag ? `${state.detail} · ${simTag}` : state.detail)} disabled={busy||editing} onClick={()=>setSlotId(s.id)}>{s.position}<SlotAnswerValue slot={s}/>{simTag ? <span className="slot-sim-tag">{simTag}</span> : <span className="navigation-phase overview-phase"><span className="slot-state-dot" aria-hidden="true"/>{state.label}</span>}{reason && <span className="section-answer-alert" aria-label="待处理">!</span>}</button>;
+            })}</div></section>;
+        })}</section></>}
         {activityOpen && <Dialog title="操作记录" onClose={()=>setActivityOpen(false)}><div className="activity-history monitor-activity">{attempt.activity.length ? <ol>{attempt.activity.map(a=><li key={a.id}><span>{activityLabels[a.action]} {a.moduleTitle}{a.position?' · 第'+a.position+'题':''}{a.affectedCount>1?'（'+a.affectedCount+'题）':''}</span><time dateTime={a.createdAt}>{new Date(a.createdAt).toLocaleTimeString()}</time></li>)}</ol> : <p className="empty">暂无操作记录</p>}</div></Dialog>}
+        {sharedOpen && <SharedMaterialsDialog attempt={attempt} initialModuleId={currentSlot?.moduleId ?? attempt.modules[0]?.id} initialSlotId={slotId ?? currentSlot?.id} onClose={()=>setSharedOpen(false)} onApplied={msg=>{setSharedOpen(false);setActionNotice(msg);void refresh();}}/>}
+        {resetConfirm && <Dialog title="重置学生登录状态？" onClose={()=>{if(!busy)setResetConfirm(false);}}><p>将强制下线 {attempt.studentName} 当前所有已登录设备，使其可以重新登录。</p><ErrorText error={failure}/><div className="dialog-footer"><button type="button" disabled={busy} onClick={()=>setResetConfirm(false)}>取消</button><button type="button" className="primary" disabled={busy} onClick={()=>void resetStudentLogin()}>{busy?'处理中…':'确认强制下线'}</button></div></Dialog>}
       </>}
       {detail && detail.slot.id === slotId && <section className="review-detail">
         <div className="review-heading">
-          <div className="section-head"><h3>第{detail.slot.position}题</h3><span className="badge">{statusLabels[detail.slot.status]}</span></div>
+          <div className="section-head"><h3>第{detail.slot.position}题</h3><span className="badge">{statusLabels[detail.slot.status]}</span>{detail.slot.planAction === 'simulate_alternative' && <span className="badge">控分题位</span>}</div>
           {detail.slot.revision > 0 && <ReviewModeTabs id={modeId} value={mode} disabled={busy} onChange={selectMode}/>}
         </div>
         <div className="review-layout">
           <section className="review-question" aria-label="题目与原图">
             <QuestionImages images={detail.slot.images} onOpen={setPreview}/>
+            {detail.slot.revision === 0 && detail.slot.pendingMaterials.length > 0 && <div className="pending-materials-bar"><div className="section-head"><span className="badge">已预挂 {detail.slot.pendingMaterials.length} 张共享材料</span></div><div className="pending-thumb-list">{detail.slot.pendingMaterials.map((pm, idx) => <div className="pending-thumb" key={pm.id}><img src={mediaPath(pm.id, 'thumbnail')} alt={'预挂材料' + (idx + 1)} onClick={() => setPreview(mediaPath(pm.id, 'model'))}/></div>)}</div></div>}
             {snapshotSlot && !active && !shownAnswer?.humanConfirmed && <QuestionEvidence problem={problem ?? null} outcome={detail.outcome}/>}
             {problem && <QuestionContent problem={problem} selectedOptions={mode === 'manual' && draft?.choices ? draft.options : shownAnswer?.selectedOptions ?? []}/>}
           </section>
           <section className="review-response" aria-label="答案与处理">
-            {detail.slot.presentation && <div className="review-current-answer"><div className="section-head"><h3>学生当前答案</h3><span className="badge">{detail.slot.presentation.humanConfirmed ? '老师已确认' : detail.slot.presentation.simulated ? '错题模拟' : detail.slot.presentation.verified ? 'AI 已核验' : '待核验'}</span></div><AnswerSummary answer={shownAnswer ?? detail.slot.presentation} options={problem?.options}/></div>}
+            {detail.slot.presentation && <div className="review-current-answer"><div className="section-head"><h3>学生当前答案</h3><span className="badge">{detail.slot.presentation.humanConfirmed ? '老师已确认' : detail.slot.presentation.simulated ? '错题模拟' : detail.slot.presentation.verified ? 'AI 已核验' : '待核验'}</span></div><AnswerSummary answer={shownAnswer ?? detail.slot.presentation} options={problem?.options}/>{detail.slot.presentation.simulated && detail.slot.originalSelectedOptions?.length && <p className="simulation-diff-line">AI 原选 {detail.slot.originalSelectedOptions.join('/')} → 学生展示 {detail.slot.presentation.selectedOptions?.join('/') ?? detail.slot.presentation.answer}</p>}{detail.slot.presentation.notAppliedReason && <p className="simulation-not-applied" role="status">控分未生效：{detail.slot.presentation.notAppliedReason}</p>}</div>}
             {editing && <p className="muted review-draft-note">有未提交内容，保存或取消后可切换题目。</p>}
             <div className="review-panel" role="tabpanel" id={modeId+'-manual-panel'} aria-labelledby={modeId+'-manual'} hidden={mode !== 'manual'}>
             <ErrorText error={mode === 'manual' ? failure : ''}/>

@@ -6,7 +6,7 @@ import { one, rows, tx } from '@solveflow/db';
 import type { ExamStorage } from './storage.js';
 /** Claim complete image families before checking references; submissions hold image share locks. */
 export async function collectGarbage(pool: Pool, storage: ExamStorage) {
-    const references = `FROM exam_app.media_assets family JOIN exam_app.revision_images i ON i.asset_id=family.id WHERE family.id=source.id OR family.parent_asset_id=source.id`;
+    const references = `FROM exam_app.media_assets family WHERE (family.id=source.id OR family.parent_asset_id=source.id) AND (EXISTS(SELECT 1 FROM exam_app.revision_images i WHERE i.asset_id=family.id) OR EXISTS(SELECT 1 FROM exam_app.slot_pending_materials pm WHERE pm.asset_id=family.id))`;
     // Apply eligibility before LIMIT so retained or active families cannot occupy every scan slot.
     // The locked family is checked again below to fence concurrent submissions.
     const sources = await rows(pool, z.string(), `SELECT source.id AS value FROM exam_app.media_assets source WHERE source.variant='source' AND source.state<>'deleted' AND source.delete_attempts<10 AND (source.state='deleting' OR source.retention_until<now() OR source.created_at<now()-interval '24 hours' AND NOT EXISTS(SELECT 1 ${references})) AND NOT EXISTS(SELECT 1 FROM exam_app.media_assets family JOIN exam_app.revision_images i ON i.asset_id=family.id JOIN exam_app.answer_runs r ON r.revision_id=i.revision_id WHERE (family.id=source.id OR family.parent_asset_id=source.id) AND r.finished_at IS NULL) ORDER BY source.created_at,source.id LIMIT 10`);
@@ -31,7 +31,7 @@ export async function collectGarbage(pool: Pool, storage: ExamStorage) {
             const active = await one(c, z.boolean(), `SELECT EXISTS(SELECT 1 FROM exam_app.revision_images i JOIN exam_app.answer_runs r ON r.revision_id=i.revision_id WHERE i.asset_id=ANY($1::uuid[]) AND r.finished_at IS NULL) AS value`, [ids]);
             if (active)
                 return [];
-            const disposable = await one(c, z.boolean(), `SELECT bool_and(state='deleting' OR retention_until<now() OR created_at<now()-interval '24 hours' AND NOT EXISTS(SELECT 1 FROM exam_app.revision_images i WHERE i.asset_id=ANY($1::uuid[]))) AS value FROM exam_app.media_assets WHERE id=ANY($1::uuid[])`, [ids]);
+            const disposable = await one(c, z.boolean(), `SELECT bool_and(state='deleting' OR retention_until<now() OR created_at<now()-interval '24 hours' AND NOT EXISTS(SELECT 1 FROM exam_app.revision_images i WHERE i.asset_id=ANY($1::uuid[])) AND NOT EXISTS(SELECT 1 FROM exam_app.slot_pending_materials pm WHERE pm.asset_id=ANY($1::uuid[]))) AS value FROM exam_app.media_assets WHERE id=ANY($1::uuid[])`, [ids]);
             if (!disposable)
                 return [];
             await c.query(`UPDATE exam_app.media_assets SET state='deleting',delete_attempts=delete_attempts+1 WHERE id=ANY($1::uuid[])`, [ids]);

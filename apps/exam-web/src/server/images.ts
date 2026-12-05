@@ -20,18 +20,13 @@ export async function normalizeImages(raw: Uint8Array) {
         throw conflict('图片处理后仍过大，请缩小或重拍。');
     return { source, model, thumbnail };
 }
-export async function upload(pool: Pool, storage: ExamStorage, actor: ExamUser, slotId: string, requestId: string, raw: Uint8Array, extraMediaAttemptId?: string) {
-    const attemptId = await one(pool, z.uuid(), 'SELECT attempt_id AS value FROM exam_app.question_slots WHERE id=$1', [slotId]);
-    await scope(pool, actor, await attemptAssignment(pool, attemptId), true);
-    const allowed = await one(pool, z.boolean(), `SELECT a.state IN ('assigned','completed') AND s.state='published' AND now()>=a.opens_at AND (a.closes_at IS NULL OR now()<a.closes_at) AND x.state IN ('in_progress','completed') AND x.ended_at IS NULL AS value FROM exam_app.question_slots q JOIN exam_app.exam_attempts x ON x.id=q.attempt_id JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id WHERE q.id=$1`, [slotId]);
-    if (!allowed)
-        throw conflict('当前题位不可上传。');
+async function uploadForSlot(pool: Pool, storage: ExamStorage, studentId: string, attemptId: string, slotId: string, requestId: string, raw: Uint8Array, extraMediaAttemptId?: string) {
     const images = await normalizeImages(raw);
     const inputHash = hash(raw);
     const reservation = await tx(pool, async (c) => {
-        await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['media-quota:' + actor.id]);
-        await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['upload:' + actor.id + ':' + requestId]);
-        const old = await rows(c, z.object({ id: z.uuid(), hash: z.string(), state: z.string(), slotId: z.uuid() }), `SELECT jsonb_build_object('id',i.asset_id,'hash',i.input_sha256,'state',i.state,'slotId',i.slot_id) AS value FROM exam_app.upload_intents i WHERE student_id=$1 AND client_request_id=$2`, [actor.id, requestId]);
+        await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['media-quota:' + studentId]);
+        await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['upload:' + studentId + ':' + requestId]);
+        const old = await rows(c, z.object({ id: z.uuid(), hash: z.string(), state: z.string(), slotId: z.uuid() }), `SELECT jsonb_build_object('id',i.asset_id,'hash',i.input_sha256,'state',i.state,'slotId',i.slot_id) AS value FROM exam_app.upload_intents i WHERE student_id=$1 AND client_request_id=$2`, [studentId, requestId]);
         if (old[0]) {
             if (old[0].hash !== inputHash || old[0].slotId !== slotId)
                 throw conflict('上传标识已被其他内容使用。');
@@ -53,27 +48,32 @@ export async function upload(pool: Pool, storage: ExamStorage, actor: ExamUser, 
             JOIN exam_app.question_slots q ON q.id=rv.slot_id AND q.student_id=rv.student_id
             JOIN exam_app.media_assets m ON m.id=ri.asset_id AND m.owner_user_id=ri.student_id
             WHERE ri.student_id=$1 AND q.attempt_id=$2
+            UNION
+            SELECT coalesce(m.parent_asset_id,m.id) AS root_id
+            FROM exam_app.slot_pending_materials pm
+            JOIN exam_app.media_assets m ON m.id=pm.asset_id AND m.owner_user_id=pm.student_id
+            WHERE pm.student_id=$1 AND pm.attempt_id=$2
           ), family AS (
             SELECT f.id,f.byte_size FROM roots r JOIN exam_app.media_assets f ON f.id=r.root_id
             WHERE f.owner_user_id=$1 AND f.state IN ('quarantined','ready','deleting')
             UNION
             SELECT f.id,f.byte_size FROM roots r JOIN exam_app.media_assets f ON f.parent_asset_id=r.root_id AND f.parent_asset_id IS NOT NULL
             WHERE f.owner_user_id=$1 AND f.state IN ('quarantined','ready','deleting')
-          ) SELECT coalesce(sum(byte_size),0) AS value FROM family`, [actor.id, attemptId]);
+          ) SELECT coalesce(sum(byte_size),0) AS value FROM family`, [studentId, attemptId]);
         const limitGiB = attemptId === extraMediaAttemptId ? 2 : 1;
         if (used + Object.values(images).reduce((n, v) => n + v.data.length, 0) > limitGiB * 1024 ** 3)
             throw conflict(`本场考试图片存储已达上限（${limitGiB} GiB），请联系管理员。图片已保留，额度调整后可直接重试。`);
-        const daily = await one(c, z.coerce.number(), "SELECT count(*) AS value FROM exam_app.upload_intents WHERE student_id=$1 AND created_at>=date_trunc('day',now())", [actor.id]);
+        const daily = await one(c, z.coerce.number(), "SELECT count(*) AS value FROM exam_app.upload_intents WHERE student_id=$1 AND created_at>=date_trunc('day',now())", [studentId]);
         if (daily >= 500)
             throw conflict('今日上传次数已达上限。');
         const sourceId = randomUUID();
-        const assets = Object.entries(images).map(([variant, image]) => ({ id: variant === 'source' ? sourceId : randomUUID(), variant, key: actor.id + '/' + randomUUID() + '.jpg', image }));
+        const assets = Object.entries(images).map(([variant, image]) => ({ id: variant === 'source' ? sourceId : randomUUID(), variant, key: studentId + '/' + randomUUID() + '.jpg', image }));
         for (const asset of assets)
-            await c.query(`INSERT INTO exam_app.media_assets(id,owner_user_id,object_key,variant,parent_asset_id,mime_type,byte_size,width,height,sha256,state,retention_until) VALUES($1,$2,$3,$4,$5,'image/jpeg',$6,$7,$8,$9,'quarantined',now()+interval '30 days')`, [asset.id, actor.id, asset.key, asset.variant, asset.variant === 'source' ? null : sourceId, asset.image.data.length, asset.image.info.width, asset.image.info.height, hash(asset.image.data)]);
+            await c.query(`INSERT INTO exam_app.media_assets(id,owner_user_id,object_key,variant,parent_asset_id,mime_type,byte_size,width,height,sha256,state,retention_until) VALUES($1,$2,$3,$4,$5,'image/jpeg',$6,$7,$8,$9,'quarantined',now()+interval '30 days')`, [asset.id, studentId, asset.key, asset.variant, asset.variant === 'source' ? null : sourceId, asset.image.data.length, asset.image.info.width, asset.image.info.height, hash(asset.image.data)]);
         const model = assets.find(a => a.variant === 'model');
         if (!model)
             throw new Error('MODEL_IMAGE_MISSING');
-        await c.query(`INSERT INTO exam_app.upload_intents(id,student_id,slot_id,client_request_id,expected_revision,object_key,max_bytes,state,asset_id,input_sha256,expires_at) VALUES($1,$2,$3,$4,0,$5,10485760,'created',$6,$7,now()+interval '24 hours')`, [randomUUID(), actor.id, slotId, requestId, model.key, model.id, inputHash]);
+        await c.query(`INSERT INTO exam_app.upload_intents(id,student_id,slot_id,client_request_id,expected_revision,object_key,max_bytes,state,asset_id,input_sha256,expires_at) VALUES($1,$2,$3,$4,0,$5,10485760,'created',$6,$7,now()+interval '24 hours')`, [randomUUID(), studentId, slotId, requestId, model.key, model.id, inputHash]);
         return { existing: null, assets };
     });
     if (reservation.existing)
@@ -84,11 +84,11 @@ export async function upload(pool: Pool, storage: ExamStorage, actor: ExamUser, 
         const writes = await Promise.allSettled(reservation.assets.map(asset => storage.put(asset.key, asset.image.data)));
         const failed = writes.find(result => result.status === 'rejected');
         if (failed?.status === 'rejected') throw failed.reason;
-        await tx(pool, async (c) => { await c.query(`UPDATE exam_app.media_assets SET state='ready' WHERE id=ANY($1::uuid[])`, [reservation.assets.map(a => a.id)]); await c.query(`UPDATE exam_app.upload_intents SET state='validated' WHERE student_id=$1 AND client_request_id=$2`, [actor.id, requestId]); });
+        await tx(pool, async (c) => { await c.query(`UPDATE exam_app.media_assets SET state='ready' WHERE id=ANY($1::uuid[])`, [reservation.assets.map(a => a.id)]); await c.query(`UPDATE exam_app.upload_intents SET state='validated' WHERE student_id=$1 AND client_request_id=$2`, [studentId, requestId]); });
     }
     catch (error) {
         await pool.query(`UPDATE exam_app.media_assets SET state='deleting' WHERE id=ANY($1::uuid[])`, [reservation.assets.map(a => a.id)]);
-        await pool.query(`UPDATE exam_app.upload_intents SET state='rejected' WHERE student_id=$1 AND client_request_id=$2`, [actor.id, requestId]);
+        await pool.query(`UPDATE exam_app.upload_intents SET state='rejected' WHERE student_id=$1 AND client_request_id=$2`, [studentId, requestId]);
         throw error;
     }
     const model = reservation.assets.find(a => a.variant === 'model');
@@ -96,11 +96,37 @@ export async function upload(pool: Pool, storage: ExamStorage, actor: ExamUser, 
         throw new Error('MODEL_IMAGE_MISSING');
     return { id: model.id };
 }
+export async function upload(pool: Pool, storage: ExamStorage, actor: ExamUser, slotId: string, requestId: string, raw: Uint8Array, extraMediaAttemptId?: string) {
+    const attemptId = await one(pool, z.uuid(), 'SELECT attempt_id AS value FROM exam_app.question_slots WHERE id=$1', [slotId]);
+    await scope(pool, actor, await attemptAssignment(pool, attemptId), true);
+    const allowed = await one(pool, z.boolean(), `SELECT a.state IN ('assigned','completed') AND s.state='published' AND now()>=a.opens_at AND (a.closes_at IS NULL OR now()<a.closes_at) AND x.state IN ('in_progress','completed') AND x.ended_at IS NULL AS value FROM exam_app.question_slots q JOIN exam_app.exam_attempts x ON x.id=q.attempt_id JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id WHERE q.id=$1`, [slotId]);
+    if (!allowed)
+        throw conflict('当前题位不可上传。');
+    return uploadForSlot(pool, storage, actor.id, attemptId, slotId, requestId, raw, extraMediaAttemptId);
+}
+export async function uploadAttemptMaterial(pool: Pool, storage: ExamStorage, actor: ExamUser, attemptId: string, requestId: string, raw: Uint8Array, extraMediaAttemptId?: string) {
+    await scope(pool, actor, await attemptAssignment(pool, attemptId));
+    const meta = await one(pool, z.object({ studentId: z.uuid(), anchorSlotId: z.uuid(), studentAllowed: z.boolean(), staffAllowed: z.boolean() }), `SELECT jsonb_build_object('studentId',x.student_id,'anchorSlotId',(SELECT q.id FROM exam_app.question_slots q WHERE q.attempt_id=x.id ORDER BY q.ordinal LIMIT 1),'studentAllowed',x.ended_at IS NULL AND x.state IN ('in_progress','completed') AND a.state IN ('assigned','completed') AND s.state='published' AND now()>=a.opens_at AND (a.closes_at IS NULL OR now()<a.closes_at),'staffAllowed',u.state='active' AND a.state IN ('assigned','completed') AND s.state='published' AND ((x.ended_at IS NULL AND x.state IN ('in_progress','completed')) OR (x.ended_at IS NOT NULL OR x.state='closed' AND now()>=a.closes_at))) AS value FROM exam_app.exam_attempts x JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id JOIN exam_app.users u ON u.id=x.student_id WHERE x.id=$1`, [attemptId]);
+    const isStudent = actor.id === meta.studentId;
+    if (isStudent) {
+        if (!meta.studentAllowed)
+            throw conflict('当前考试不可上传共享材料。');
+    } else {
+        if (!actor.roles.some(role => role === 'admin' || role === 'manager' || role === 'support'))
+            throw forbidden();
+        if (!meta.staffAllowed)
+            throw conflict('当前考试不可上传共享材料。');
+    }
+    return uploadForSlot(pool, storage, meta.studentId, attemptId, meta.anchorSlotId, requestId, raw, extraMediaAttemptId);
+}
 // Decision: .agents/notes/implemented/rendering/2026-11-04-progressive-image-viewer.md
 export async function imageAccess(pool: Pool, actor: ExamUser, id: string, view: ExamMediaView) {
     const asset = await one(pool, z.object({ parent: z.uuid().nullable(), key: z.string(), byteSize: z.number().int().positive(), allowed: z.boolean() }), `SELECT jsonb_build_object('parent',m.parent_asset_id,'key',m.object_key,'byteSize',m.byte_size,'allowed',m.owner_user_id=$3 OR EXISTS(
       SELECT 1 FROM exam_app.revision_images i JOIN exam_app.question_revisions v ON v.id=i.revision_id JOIN exam_app.question_slots q ON q.id=v.slot_id JOIN exam_app.exam_attempts x ON x.id=q.attempt_id JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id
       WHERE i.asset_id=m.id AND ${assignmentAccessSql}
+    ) OR EXISTS(
+      SELECT 1 FROM exam_app.slot_pending_materials pm JOIN exam_app.exam_attempts x ON x.id=pm.attempt_id JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id
+      WHERE pm.asset_id=m.id AND ${assignmentAccessSql}
     )) AS value FROM exam_app.media_assets m WHERE m.id=$1 AND m.state='ready'`, [id,isAdmin(actor),actor.id,actor.roles.includes('manager'),actor.roles.includes('support')]);
     if (!asset.allowed) throw forbidden();
     let selected = { key: asset.key, byteSize: asset.byteSize };

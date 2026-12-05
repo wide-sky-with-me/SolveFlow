@@ -410,3 +410,107 @@ dialog.dialog-wide {
   overscroll-behavior: contain;
   padding-right: 4px;
 }
+
+.monitor-session {
+  gap: 8px;
+}
+
+.simulation-summary {
+  margin: 8px 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--field);
+}
+
+.simulation-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.simulation-summary-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.simulation-summary-counts strong {
+  margin-left: 3px;
+}
+
+.simulation-summary details {
+  margin-top: 8px;
+}
+
+.simulation-summary details summary {
+  min-height: 36px;
+  padding: 6px 0;
+  font-size: 13px;
+}
+
+.simulation-ledger-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.simulation-ledger-table th,
+.simulation-ledger-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+}
+
+.monitor-navigation .slot-sim-planned {
+  border-style: dashed!important;
+  border-color: var(--blue)!important;
+}
+
+.monitor-navigation .slot-sim-applied {
+  border-color: #7c3aed!important;
+  background: color-mix(in srgb, #7c3aed 12%, var(--surface))!important;
+  color: var(--ink)!important;
+}
+
+.monitor-navigation .slot-sim-unapplied {
+  border-color: #d97706!important;
+  background: color-mix(in srgb, #d97706 14%, var(--surface))!important;
+  color: var(--ink)!important;
+}
+
+.monitor-navigation .slot-sim-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.simulation-not-applied {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--sf-warning-border, #d97706);
+  background: var(--sf-warning-bg, rgba(217, 119, 6, 0.1));
+  color: var(--sf-warning-ink, inherit);
+  font-size: 13px;
+}
+
+.simulation-diff-line {
+  margin: 8px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}

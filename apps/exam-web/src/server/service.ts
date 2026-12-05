@@ -1,6 +1,6 @@
 import { MediaReader } from './media-reader.js';
 // Decision: .agents/notes/implemented/architecture/2026-11-05-exam-client-recovery.md
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { getCookie, setCookie } from 'hono/cookie';
 import { hash as passwordHash, verify } from '@node-rs/argon2';
@@ -11,11 +11,11 @@ import type { Pool } from 'pg';
 import { EXAM_SOURCE_IMAGE_BYTES, ExamAssignmentSchema, ExamAssignmentPageQuerySchema, ExamLoginSchema, ExamUserCreateSchema, ExamUserUpdateSchema, ExamMediaViewSchema } from '@solveflow/contracts/managed-exam';
 import { EXAM_ANSWER_VALUES_HEADER } from '@solveflow/contracts/managed-exam';
 import { allocationPage, publishSitting, addSittingStudents, updateAllocationStaff, updateAllocationState } from '@solveflow/db';
-import { userPage, templatePage, sittingPage, assignmentPage, progressPage, studentChoicePage, dashboardSittingPage, assignments, authenticate, createAssignment, createSession, createSitting, createTemplate, createUser, enterModule, events, ExamError, forbidden, hash, isManager, listUsers, progress, loginThrottle, loginAccountThrottle, recordLoginFailure, one, rows, sittings, slotDetail, snapshot, startAttempt, submissionReceipt, submit, templates, updateUser, userById, cancelJob } from '@solveflow/db';
+import { userPage, templatePage, sittingPage, assignmentPage, progressPage, studentChoicePage, dashboardSittingPage, assignments, authenticate, authenticateSession, createAssignment, createSession, createSitting, createTemplate, createUser, enterModule, events, EXAM_SESSION_IDLE_SECONDS, ExamError, forbidden, forceLogoutUser, hash, isManager, listUsers, logoutSession, progress, loginThrottle, loginAccountThrottle, recordLoginFailure, one, rows, sittings, slotDetail, snapshot, startAttempt, submissionReceipt, submit, templates, updateUser, userById, cancelJob } from '@solveflow/db';
 import { buildCatalogTemplate, EXAM_CATALOG } from '@solveflow/contracts/exam-catalog';
 // Decision: .agents/notes/implemented/architecture/2026-11-06-student-rerun.md
 import { hasAvailableExam, endExamAttempt, studentRun, teacherRun, teacherConfirm, deferSlot, navigateAttempt, issueQueue, readResolution, readAnswerRevision, dashboard } from '@solveflow/db';
-import { upload, imageAccess } from './images.js';
+import { upload, uploadAttemptMaterial, imageAccess } from './images.js';
 import type { ExamStorage } from './storage.js';
 import { clientAddressResolver } from './client-address.js';
 import { ExamPracticeRequestSchema } from '@solveflow/contracts/exam-practice';
@@ -25,7 +25,7 @@ import type { ModelServices } from './model-services.js';
 import { ExamModelServiceCodeSchema, ExamModelServiceSelectSchema, ExamModelServiceUpdateSchema, ExamModelServiceCheckSchema } from '@solveflow/contracts/exam-model-services';
 import { ExamTeacherMessageCreateSchema } from '@solveflow/contracts/managed-exam';
 import { sendTeacherMessage, teacherMessages, readTeacherMessage } from '@solveflow/db';
-import { createExamEvent, examEventPage, examEventDetail, examEventMembers, updateExamEvent, deleteExamEvent, concreteExamPage, createConcreteExam, updateConcreteExam, deleteConcreteExam, updateAllocation, listRoleProfiles, updateRoleProfile, updateRoleMembers } from '@solveflow/db';
+import { createExamEvent, examEventPage, examEventDetail, examEventMembers, updateExamEvent, deleteExamEvent, concreteExamPage, createConcreteExam, updateConcreteExam, deleteConcreteExam, updateAllocation, listRoleProfiles, updateRoleProfile, updateRoleMembers, attachSharedMaterials, removePendingMaterial } from '@solveflow/db';
 function legacyAssignment({ entryState: _entryState, ...value }: z.infer<typeof ExamAssignmentSchema>) { return value; }
 function assignmentResponse(value: Awaited<ReturnType<typeof assignmentPage>>, includeEntry: boolean, includeMessages=false) {
     const {messages,...legacy}=value;
@@ -134,31 +134,40 @@ export function createExamService(options: ExamServiceOptions) {
         }
         const user = await userById(pool, stored.id);
         const session = await createSession(pool, user, stored.authVersion);
-        setCookie(c, cookieName, session.token, { httpOnly: true, secure: secure, sameSite: 'Strict', path: '/', maxAge: 43200 });
+        setCookie(c, cookieName, session.token, { httpOnly: true, secure: secure, sameSite: 'Strict', path: '/', maxAge: EXAM_SESSION_IDLE_SECONDS });
         return c.json({ user, expiresAt: session.expiresAt });
     });
+    const extractToken = (cookie: string | undefined) => cookie?.split(';').map(p => p.trim()).find(p => p.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
     // Cookie parsing lives in Hono for HTTP; the returned resolver also authenticates upgrades.
-    const session = async (cookie: string | undefined) => { const token = cookie?.split(';').map(p => p.trim()).find(p => p.startsWith(cookieName + '='))?.slice(cookieName.length + 1); return authenticate(pool, token); };
-    app.get('/api/v2/session', async (c) => c.json(await session(c.req.header('cookie'))));
+    const session = async (cookie: string | undefined) => authenticate(pool, extractToken(cookie));
+    const auth = async (c: Context) => {
+        const token = extractToken(c.req.header('cookie'));
+        const current = await authenticateSession(pool, token);
+        if (current.renewed && token)
+            setCookie(c, cookieName, token, { httpOnly: true, secure: secure, sameSite: 'Strict', path: '/', maxAge: EXAM_SESSION_IDLE_SECONDS });
+        return { user: current.user, expiresAt: current.expiresAt };
+    };
+    app.get('/api/v2/session', async (c) => c.json(await auth(c)));
     const modelServices = () => { if (!options.modelServices) throw new ExamError(503,'MODEL_SETTINGS_UNAVAILABLE','服务方案尚未启用，请联系管理员。'); return options.modelServices; };
-    app.get('/api/v2/me/model-service', async c => c.json(await modelServices().selection((await session(c.req.header('cookie'))).user)));
-    app.get('/api/v2/me/messages', async c => c.json(await teacherMessages(pool, (await session(c.req.header('cookie'))).user)));
-    app.post('/api/v2/messages/:id/read', async c => c.json(await readTeacherMessage(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')))));
-    app.post('/api/v2/admin/slots/:id/messages', async c => { const actor=(await session(c.req.header('cookie'))).user; return c.json(await sendTeacherMessage(pool, actor, z.uuid().parse(c.req.param('id')), ExamTeacherMessageCreateSchema.parse(await jsonBody(c.req.raw)))); });
-    app.post('/api/v2/me/model-service', async c => { const user=(await session(c.req.header('cookie'))).user,input=ExamModelServiceSelectSchema.parse(await jsonBody(c.req.raw));return c.json(await modelServices().select(user,input.code,input.expectedVersion)); });
-    app.get('/api/v2/admin/model-services', async c => c.json(await modelServices().list((await session(c.req.header('cookie'))).user)));
-    app.post('/api/v2/admin/model-services/:code', async c => { const user=(await session(c.req.header('cookie'))).user,code=ExamModelServiceCodeSchema.parse(c.req.param('code')),input=ExamModelServiceUpdateSchema.parse(await jsonBody(c.req.raw));return c.json(await modelServices().update(user,code,input)); });
-    app.post('/api/v2/admin/model-services/:code/check', async c => { const user=(await session(c.req.header('cookie'))).user,code=ExamModelServiceCodeSchema.parse(c.req.param('code')),input=ExamModelServiceCheckSchema.parse(await jsonBody(c.req.raw));return c.json(await modelServices().check(user,code,input)); });
+    app.get('/api/v2/me/model-service', async c => c.json(await modelServices().selection((await auth(c)).user)));
+    app.get('/api/v2/me/messages', async c => c.json(await teacherMessages(pool, (await auth(c)).user)));
+    app.post('/api/v2/messages/:id/read', async c => c.json(await readTeacherMessage(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
+    app.post('/api/v2/admin/slots/:id/messages', async c => { const actor=(await auth(c)).user; return c.json(await sendTeacherMessage(pool, actor, z.uuid().parse(c.req.param('id')), ExamTeacherMessageCreateSchema.parse(await jsonBody(c.req.raw)))); });
+    app.post('/api/v2/me/model-service', async c => { const user=(await auth(c)).user,input=ExamModelServiceSelectSchema.parse(await jsonBody(c.req.raw));return c.json(await modelServices().select(user,input.code,input.expectedVersion)); });
+    app.get('/api/v2/admin/model-services', async c => c.json(await modelServices().list((await auth(c)).user)));
+    app.post('/api/v2/admin/model-services/:code', async c => { const user=(await auth(c)).user,code=ExamModelServiceCodeSchema.parse(c.req.param('code')),input=ExamModelServiceUpdateSchema.parse(await jsonBody(c.req.raw));return c.json(await modelServices().update(user,code,input)); });
+    app.post('/api/v2/admin/model-services/:code/check', async c => { const user=(await auth(c)).user,code=ExamModelServiceCodeSchema.parse(c.req.param('code')),input=ExamModelServiceCheckSchema.parse(await jsonBody(c.req.raw));return c.json(await modelServices().check(user,code,input)); });
     app.post('/api/v2/auth/logout', async (c) => { const current = await session(c.req.header('cookie')); options.practice?.cancelOwner(current.user.id); const token = getCookie(c, cookieName); if (token)
-        await pool.query(`UPDATE exam_app.auth_sessions SET revoked_at=now() WHERE token_hash=decode($1,'hex')`, [hash(token)]); setCookie(c, cookieName, '', { httpOnly: true, secure: secure, sameSite: 'Strict', path: '/', maxAge: 0 }); return c.json({ ok: true }); });
-    app.get('/api/v2/me/assignments', async (c) => c.json((await assignments(pool, (await session(c.req.header('cookie'))).user)).map(legacyAssignment)));
+        await logoutSession(pool, current.user.id, token); setCookie(c, cookieName, '', { httpOnly: true, secure: secure, sameSite: 'Strict', path: '/', maxAge: 0 }); return c.json({ ok: true }); });
+    app.get('/api/v2/me/assignments', async (c) => c.json((await assignments(pool, (await auth(c)).user)).map(legacyAssignment)));
     const practiceUser = async (cookie: string | undefined) => {
         const { user } = await session(cookie);
         if (!user.roles.includes('student')) throw forbidden();
         return user;
     };
     app.post('/api/v2/practice', async c => {
-        const cookie = c.req.header('cookie'), user = await practiceUser(cookie);
+        const cookie = c.req.header('cookie'), { user } = await auth(c);
+        if (!user.roles.includes('student')) throw forbidden();
         const practice = options.practice;
         if (!practice || options.canSolve && !options.canSolve()) throw new ExamError(503, 'SOLVING_UNAVAILABLE', '答题服务尚未配置，请联系管理员。');
         const request = ExamPracticeRequestSchema.parse({ requestId: c.req.header('x-request-id'), exam: c.req.header('x-exam-type') });
@@ -172,26 +181,28 @@ export function createExamService(options: ExamServiceOptions) {
         return c.json(await practice.start(user.id, request, () => readBytes(c.req.raw, EXAM_SOURCE_IMAGE_BYTES), authorize), 202);
     });
     app.get('/api/v2/practice/:id', async c => {
-        const user = await practiceUser(c.req.header('cookie'));
+        const { user } = await auth(c);
+        if (!user.roles.includes('student')) throw forbidden();
         if (!options.practice) throw new ExamError(503, 'SOLVING_UNAVAILABLE', '临时答题暂不可用。');
         return c.json(options.practice.status(user.id, z.uuid().parse(c.req.param('id'))));
     });
     app.post('/api/v2/practice/:id/cancel', async c => {
-        const user = await practiceUser(c.req.header('cookie'));
+        const { user } = await auth(c);
+        if (!user.roles.includes('student')) throw forbidden();
         if (!options.practice) throw new ExamError(503, 'SOLVING_UNAVAILABLE', '临时答题暂不可用。');
         return c.json(options.practice.cancel(user.id, z.uuid().parse(c.req.param('id'))));
     });
-    app.post('/api/v2/assignments/:id/start', async (c) => c.json(await startAttempt(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')))));
-    app.post('/api/v2/attempts/:id/finish', async c => c.json(await endExamAttempt(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')))));
-    app.get('/api/v2/attempts/:id/snapshot', async (c) => c.json(await snapshot(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')), {answerValues:c.req.header(EXAM_ANSWER_VALUES_HEADER)==='1'})));
-    app.post('/api/v2/attempts/:id/navigation', async c => c.json(await navigateAttempt(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw))));
-    app.get('/api/v2/attempts/:id/events', async (c) => c.json(await events(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')), z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).parse(c.req.query('after') ?? 0))));
-    app.post('/api/v2/modules/:id/enter', async (c) => c.json(await enterModule(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')))));
-    app.get('/api/v2/slots/:id', async (c) => c.json(await slotDetail(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')))));
-    app.get('/api/v2/slots/:id/submissions/:requestId', async c => c.json(await submissionReceipt(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')), z.uuid().parse(c.req.param('requestId')))));
+    app.post('/api/v2/assignments/:id/start', async (c) => c.json(await startAttempt(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
+    app.post('/api/v2/attempts/:id/finish', async c => c.json(await endExamAttempt(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
+    app.get('/api/v2/attempts/:id/snapshot', async (c) => c.json(await snapshot(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), {answerValues:c.req.header(EXAM_ANSWER_VALUES_HEADER)==='1'})));
+    app.post('/api/v2/attempts/:id/navigation', async c => c.json(await navigateAttempt(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw))));
+    app.get('/api/v2/attempts/:id/events', async (c) => c.json(await events(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).parse(c.req.query('after') ?? 0))));
+    app.post('/api/v2/modules/:id/enter', async (c) => c.json(await enterModule(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
+    app.get('/api/v2/slots/:id', async (c) => c.json(await slotDetail(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
+    app.get('/api/v2/slots/:id/submissions/:requestId', async c => c.json(await submissionReceipt(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), z.uuid().parse(c.req.param('requestId')))));
     app.post('/api/v2/slots/:id/submissions', async (c) => { if (options.canSolve && !options.canSolve())
-        throw new ExamError(503, 'SOLVING_UNAVAILABLE', '答题服务尚未配置，请联系管理员。'); return c.json(await submit(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202); });
-    app.post('/api/v2/slots/:id/images', async (c) => { const { user } = await session(c.req.header('cookie')); const id = z.uuid().parse(c.req.param('id')); const requestId = z.uuid().parse(c.req.header('x-request-id')); if (!c.req.header('content-type')?.startsWith('image/'))
+        throw new ExamError(503, 'SOLVING_UNAVAILABLE', '答题服务尚未配置，请联系管理员。'); return c.json(await submit(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202); });
+    app.post('/api/v2/slots/:id/images', async (c) => { const { user } = await auth(c); const id = z.uuid().parse(c.req.param('id')); const requestId = z.uuid().parse(c.req.header('x-request-id')); if (!c.req.header('content-type')?.startsWith('image/'))
         throw new ExamError(415, 'IMAGE_TYPE', '请选择图片。'); if (imageJobs >= 4)
         throw new ExamError(429, 'IMAGE_BUSY', '图片处理较多，请稍后重试。'); imageJobs++; try {
         return c.json(await upload(pool, storage, user, id, requestId, await readBytes(c.req.raw, EXAM_SOURCE_IMAGE_BYTES), options.extraMediaAttemptId), 201);
@@ -199,70 +210,85 @@ export function createExamService(options: ExamServiceOptions) {
     finally {
         imageJobs--;
     } });
+    app.post('/api/v2/attempts/:id/materials/images', async (c) => { const { user } = await auth(c); const attemptId = z.uuid().parse(c.req.param('id')); const requestId = z.uuid().parse(c.req.header('x-request-id')); if (!c.req.header('content-type')?.startsWith('image/'))
+        throw new ExamError(415, 'IMAGE_TYPE', '请选择图片。'); if (imageJobs >= 4)
+        throw new ExamError(429, 'IMAGE_BUSY', '图片处理较多，请稍后重试。'); imageJobs++; try {
+        return c.json(await uploadAttemptMaterial(pool, storage, user, attemptId, requestId, await readBytes(c.req.raw, EXAM_SOURCE_IMAGE_BYTES), options.extraMediaAttemptId), 201);
+    }
+    finally {
+        imageJobs--;
+    } });
+    app.post('/api/v2/attempts/:id/shared-materials', async (c) => {
+        if (options.canSolve && !options.canSolve())
+            throw new ExamError(503, 'SOLVING_UNAVAILABLE', '答题服务尚未配置，请联系管理员。');
+        return c.json(await attachSharedMaterials(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202);
+    });
+    app.post('/api/v2/slots/:id/pending-materials/:assetId/remove', async (c) => c.json(await removePendingMaterial(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), z.uuid().parse(c.req.param('assetId')))));
     app.get('/api/v2/media/:id', async (c) => {
-        const actor=(await session(c.req.header('cookie'))).user,id=z.uuid().parse(c.req.param('id')),view=ExamMediaViewSchema.parse(c.req.query('view')??'model');
+        const actor=(await auth(c)).user,id=z.uuid().parse(c.req.param('id')),view=ExamMediaViewSchema.parse(c.req.query('view')??'model');
         const headers={'content-type':'image/jpeg','cache-control':'private, no-store','x-content-type-options':'nosniff'};
         // Hono dispatches HEAD through GET; authorize it before touching object storage.
         if(c.req.method==='HEAD'){const access=await imageAccess(pool,actor,id,view);return new Response(null,{headers:{...headers,'content-length':String(access.byteSize)}});}
         const access=await imageAccess(pool,actor,id,view);
         return new Response(await media.read(access,view!=='source',c.req.raw.signal),{headers:{...headers,'content-length':String(access.byteSize)}});
     });
-    app.post('/api/v2/runs/:id/cancel', async (c) => c.json(await cancelJob(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')))));
+    app.post('/api/v2/runs/:id/cancel', async (c) => c.json(await cancelJob(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
     app.post('/api/v2/slots/:id/run', async c => {
         if (options.canSolve && !options.canSolve()) throw new ExamError(503, 'SOLVING_UNAVAILABLE', '答题服务尚未配置，请联系管理员。');
-        return c.json(await studentRun(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202);
+        return c.json(await studentRun(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202);
     });
-    app.post('/api/v2/slots/:id/continue', async c => c.json(await deferSlot(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw))));
+    app.post('/api/v2/slots/:id/continue', async c => c.json(await deferSlot(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw))));
     app.post('/api/v2/admin/slots/:id/run', async c => {
         if (options.canSolve && !options.canSolve()) throw new ExamError(503, 'SOLVING_UNAVAILABLE', '答题服务尚未配置，请联系管理员。');
-        return c.json(await teacherRun(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202);
+        return c.json(await teacherRun(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202);
     });
-    app.post('/api/v2/admin/slots/:id/confirm', async c => c.json(await teacherConfirm(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw))));
-    app.get('/api/v2/admin/issues', async c => c.json(await issueQueue(pool, (await session(c.req.header('cookie'))).user, c.req.query())));
-    app.get('/api/v2/admin/dashboard', async c => c.json(await dashboard(pool, (await session(c.req.header('cookie'))).user, c.req.query())));
-    app.post('/api/v2/resolutions/:id/read', async c => c.json(await readResolution(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')))));
-    app.post('/api/v2/answer-revisions/:id/read', async c => c.json(await readAnswerRevision(pool, (await session(c.req.header('cookie'))).user, z.uuid().parse(c.req.param('id')))));
-    app.get('/api/v2/admin/exam-catalog', async c => { const { user } = await session(c.req.header('cookie')); if (!isManager(user)) throw forbidden(); return c.json(EXAM_CATALOG); });
-    app.post('/api/v2/admin/exam-catalog', async c => { const { user } = await session(c.req.header('cookie')); if (!isManager(user)) throw forbidden(); let template; try { template = buildCatalogTemplate(await jsonBody(c.req.raw)); } catch { throw new ExamError(400, 'EXAM_OPTIONS', '请选择有效的考试版本和科目组合。'); } return c.json(await createTemplate(pool, user, template), 201); });
-    app.get('/api/v2/me/assignments/page', async c => { const query=ExamAssignmentPageQuerySchema.parse(c.req.query());return c.json(assignmentResponse(await assignmentPage(pool,(await session(c.req.header('cookie'))).user,query,true),query.entryState==='1',query.messages==='1')); });
-    app.get('/api/v2/admin/assignments/page', async c => { const query=ExamAssignmentPageQuerySchema.parse(c.req.query());return c.json(assignmentResponse(await assignmentPage(pool,(await session(c.req.header('cookie'))).user,query),query.entryState==='1')); });
-    app.get('/api/v2/admin/users/page', async c => c.json(await userPage(pool,(await session(c.req.header('cookie'))).user,c.req.query())));
-    app.get('/api/v2/admin/templates/page', async c => c.json(await templatePage(pool,(await session(c.req.header('cookie'))).user,c.req.query())));
-    app.get('/api/v2/admin/sittings/page', async c => c.json(await sittingPage(pool,(await session(c.req.header('cookie'))).user,c.req.query())));
-    app.get('/api/v2/admin/progress/page', async c => c.json(await progressPage(pool,(await session(c.req.header('cookie'))).user,c.req.query())));
-    app.get('/api/v2/admin/student-options/page', async c => c.json(await studentChoicePage(pool,(await session(c.req.header('cookie'))).user,c.req.query())));
-    app.get('/api/v2/admin/dashboard/sittings/page', async c => c.json(await dashboardSittingPage(pool,(await session(c.req.header('cookie'))).user,c.req.query())));
-    app.get('/api/v2/admin/progress', async (c) => c.json(await progress(pool, (await session(c.req.header('cookie'))).user)));
-    app.get('/api/v2/admin/users', async (c) => c.json(await listUsers(pool, (await session(c.req.header('cookie'))).user)));
-    app.post('/api/v2/admin/users', async (c) => { const { user } = await session(c.req.header('cookie')); const input = ExamUserCreateSchema.parse(await jsonBody(c.req.raw)); if (!isManager(user))
+    app.post('/api/v2/admin/slots/:id/confirm', async c => c.json(await teacherConfirm(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw))));
+    app.get('/api/v2/admin/issues', async c => c.json(await issueQueue(pool, (await auth(c)).user, c.req.query())));
+    app.get('/api/v2/admin/dashboard', async c => c.json(await dashboard(pool, (await auth(c)).user, c.req.query())));
+    app.post('/api/v2/resolutions/:id/read', async c => c.json(await readResolution(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
+    app.post('/api/v2/answer-revisions/:id/read', async c => c.json(await readAnswerRevision(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
+    app.get('/api/v2/admin/exam-catalog', async c => { const { user } = await auth(c); if (!isManager(user)) throw forbidden(); return c.json(EXAM_CATALOG); });
+    app.post('/api/v2/admin/exam-catalog', async c => { const { user } = await auth(c); if (!isManager(user)) throw forbidden(); let template; try { template = buildCatalogTemplate(await jsonBody(c.req.raw)); } catch { throw new ExamError(400, 'EXAM_OPTIONS', '请选择有效的考试版本和科目组合。'); } return c.json(await createTemplate(pool, user, template), 201); });
+    app.get('/api/v2/me/assignments/page', async c => { const query=ExamAssignmentPageQuerySchema.parse(c.req.query());return c.json(assignmentResponse(await assignmentPage(pool,(await auth(c)).user,query,true),query.entryState==='1',query.messages==='1')); });
+    app.get('/api/v2/admin/assignments/page', async c => { const query=ExamAssignmentPageQuerySchema.parse(c.req.query());return c.json(assignmentResponse(await assignmentPage(pool,(await auth(c)).user,query),query.entryState==='1')); });
+    app.get('/api/v2/admin/users/page', async c => c.json(await userPage(pool,(await auth(c)).user,c.req.query())));
+    app.get('/api/v2/admin/templates/page', async c => c.json(await templatePage(pool,(await auth(c)).user,c.req.query())));
+    app.get('/api/v2/admin/sittings/page', async c => c.json(await sittingPage(pool,(await auth(c)).user,c.req.query())));
+    app.get('/api/v2/admin/progress/page', async c => c.json(await progressPage(pool,(await auth(c)).user,c.req.query())));
+    app.get('/api/v2/admin/student-options/page', async c => c.json(await studentChoicePage(pool,(await auth(c)).user,c.req.query())));
+    app.get('/api/v2/admin/dashboard/sittings/page', async c => c.json(await dashboardSittingPage(pool,(await auth(c)).user,c.req.query())));
+    app.get('/api/v2/admin/progress', async (c) => c.json(await progress(pool, (await auth(c)).user)));
+    app.get('/api/v2/admin/users', async (c) => c.json(await listUsers(pool, (await auth(c)).user)));
+    app.post('/api/v2/admin/users', async (c) => { const { user } = await auth(c); const input = ExamUserCreateSchema.parse(await jsonBody(c.req.raw)); if (!isManager(user))
         throw forbidden(); return c.json(await createUser(pool, user, input, await hashPassword(input.password)), 201); });
-    app.post('/api/v2/admin/users/:id', async (c) => { const { user } = await session(c.req.header('cookie')); if (!user.roles.includes('admin'))
+    app.post('/api/v2/admin/users/:id', async (c) => { const { user } = await auth(c); if (!user.roles.includes('admin'))
         throw forbidden(); const input = ExamUserUpdateSchema.parse(await jsonBody(c.req.raw)); return c.json(await updateUser(pool, user, z.uuid().parse(c.req.param('id')), input, input.password ? await hashPassword(input.password) : undefined)); });
-    app.get('/api/v2/admin/roles', async c => c.json(await listRoleProfiles(pool, (await session(c.req.header('cookie'))).user)));
-    app.post('/api/v2/admin/roles/:code', async c => c.json(await updateRoleProfile(pool, (await session(c.req.header('cookie'))).user, c.req.param('code'), await jsonBody(c.req.raw))));
-    app.post('/api/v2/admin/roles/:code/members', async c => c.json(await updateRoleMembers(pool, (await session(c.req.header('cookie'))).user, c.req.param('code'), await jsonBody(c.req.raw))));
-    app.get('/api/v2/admin/templates', async (c) => { const { user } = await session(c.req.header('cookie')); if (!isManager(user))
+    app.post('/api/v2/admin/users/:id/logout', async (c) => { const { user } = await auth(c); const targetId = z.uuid().parse(c.req.param('id')); const result = await forceLogoutUser(pool, user, targetId); options.practice?.cancelOwner(targetId); return c.json(result); });
+    app.get('/api/v2/admin/roles', async c => c.json(await listRoleProfiles(pool, (await auth(c)).user)));
+    app.post('/api/v2/admin/roles/:code', async c => c.json(await updateRoleProfile(pool, (await auth(c)).user, c.req.param('code'), await jsonBody(c.req.raw))));
+    app.post('/api/v2/admin/roles/:code/members', async c => c.json(await updateRoleMembers(pool, (await auth(c)).user, c.req.param('code'), await jsonBody(c.req.raw))));
+    app.get('/api/v2/admin/templates', async (c) => { const { user } = await auth(c); if (!isManager(user))
         throw forbidden(); return c.json(await templates(pool)); });
-    app.post('/api/v2/admin/templates', async (c) => c.json(await createTemplate(pool, (await session(c.req.header('cookie'))).user, await jsonBody(c.req.raw)), 201));
-    app.get('/api/v2/admin/sittings', async (c) => c.json(await sittings(pool, (await session(c.req.header('cookie'))).user)));
-    app.post('/api/v2/admin/sittings', async (c) => c.json(await createSitting(pool, (await session(c.req.header('cookie'))).user, await jsonBody(c.req.raw)), 201));
-    app.post('/api/v2/admin/sittings/publish',async c=>c.json(await publishSitting(pool,(await session(c.req.header('cookie'))).user,await jsonBody(c.req.raw)),201));
-    app.get('/api/v2/admin/sittings/:id/allocations',async c=>c.json(await allocationPage(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),c.req.query())));
-    app.post('/api/v2/admin/sittings/:id/allocations/:assignmentId/update',async c=>c.json(await updateAllocation(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),z.uuid().parse(c.req.param('assignmentId')),await jsonBody(c.req.raw))));
-    app.get('/api/v2/admin/exam-events/page',async c=>c.json(await examEventPage(pool,(await session(c.req.header('cookie'))).user,c.req.query())));
-    app.post('/api/v2/admin/exam-events',async c=>c.json(await createExamEvent(pool,(await session(c.req.header('cookie'))).user,await jsonBody(c.req.raw))));
-    app.get('/api/v2/admin/exam-events/:id',async c=>c.json(await examEventDetail(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')))));
-    app.get('/api/v2/admin/exam-events/:id/members/page',async c=>c.json(await examEventMembers(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),c.req.query())));
-    app.post('/api/v2/admin/exam-events/:id/edit',async c=>c.json(await updateExamEvent(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),await jsonBody(c.req.raw))));
-    app.post('/api/v2/admin/exam-events/:id/delete',async c=>c.json(await deleteExamEvent(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),await jsonBody(c.req.raw))));
-    app.get('/api/v2/admin/exam-events/:id/exams/page',async c=>c.json(await concreteExamPage(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),c.req.query())));
-    app.post('/api/v2/admin/exam-events/:id/exams',async c=>c.json(await createConcreteExam(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),await jsonBody(c.req.raw))));
-    app.post('/api/v2/admin/exam-events/:id/exams/:examId/edit',async c=>c.json(await updateConcreteExam(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),z.uuid().parse(c.req.param('examId')),await jsonBody(c.req.raw))));
-    app.post('/api/v2/admin/exam-events/:id/exams/:examId/delete',async c=>c.json(await deleteConcreteExam(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),z.uuid().parse(c.req.param('examId')),await jsonBody(c.req.raw))));
-    app.post('/api/v2/admin/sittings/:id/allocations',async c=>c.json(await addSittingStudents(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),await jsonBody(c.req.raw)),201));
-    app.post('/api/v2/admin/sittings/:id/allocations/:assignmentId/staff',async c=>c.json(await updateAllocationStaff(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),z.uuid().parse(c.req.param('assignmentId')),await jsonBody(c.req.raw))));
-    app.post('/api/v2/admin/sittings/:id/allocations/:assignmentId/state',async c=>c.json(await updateAllocationState(pool,(await session(c.req.header('cookie'))).user,z.uuid().parse(c.req.param('id')),z.uuid().parse(c.req.param('assignmentId')),await jsonBody(c.req.raw))));
-    app.post('/api/v2/admin/assignments', async (c) => c.json(await createAssignment(pool, (await session(c.req.header('cookie'))).user, await jsonBody(c.req.raw)), 201));
+    app.post('/api/v2/admin/templates', async (c) => c.json(await createTemplate(pool, (await auth(c)).user, await jsonBody(c.req.raw)), 201));
+    app.get('/api/v2/admin/sittings', async (c) => c.json(await sittings(pool, (await auth(c)).user)));
+    app.post('/api/v2/admin/sittings', async (c) => c.json(await createSitting(pool, (await auth(c)).user, await jsonBody(c.req.raw)), 201));
+    app.post('/api/v2/admin/sittings/publish',async c=>c.json(await publishSitting(pool,(await auth(c)).user,await jsonBody(c.req.raw)),201));
+    app.get('/api/v2/admin/sittings/:id/allocations',async c=>c.json(await allocationPage(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),c.req.query())));
+    app.post('/api/v2/admin/sittings/:id/allocations/:assignmentId/update',async c=>c.json(await updateAllocation(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),z.uuid().parse(c.req.param('assignmentId')),await jsonBody(c.req.raw))));
+    app.get('/api/v2/admin/exam-events/page',async c=>c.json(await examEventPage(pool,(await auth(c)).user,c.req.query())));
+    app.post('/api/v2/admin/exam-events',async c=>c.json(await createExamEvent(pool,(await auth(c)).user,await jsonBody(c.req.raw))));
+    app.get('/api/v2/admin/exam-events/:id',async c=>c.json(await examEventDetail(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')))));
+    app.get('/api/v2/admin/exam-events/:id/members/page',async c=>c.json(await examEventMembers(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),c.req.query())));
+    app.post('/api/v2/admin/exam-events/:id/edit',async c=>c.json(await updateExamEvent(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),await jsonBody(c.req.raw))));
+    app.post('/api/v2/admin/exam-events/:id/delete',async c=>c.json(await deleteExamEvent(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),await jsonBody(c.req.raw))));
+    app.get('/api/v2/admin/exam-events/:id/exams/page',async c=>c.json(await concreteExamPage(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),c.req.query())));
+    app.post('/api/v2/admin/exam-events/:id/exams',async c=>c.json(await createConcreteExam(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),await jsonBody(c.req.raw))));
+    app.post('/api/v2/admin/exam-events/:id/exams/:examId/edit',async c=>c.json(await updateConcreteExam(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),z.uuid().parse(c.req.param('examId')),await jsonBody(c.req.raw))));
+    app.post('/api/v2/admin/exam-events/:id/exams/:examId/delete',async c=>c.json(await deleteConcreteExam(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),z.uuid().parse(c.req.param('examId')),await jsonBody(c.req.raw))));
+    app.post('/api/v2/admin/sittings/:id/allocations',async c=>c.json(await addSittingStudents(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),await jsonBody(c.req.raw)),201));
+    app.post('/api/v2/admin/sittings/:id/allocations/:assignmentId/staff',async c=>c.json(await updateAllocationStaff(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),z.uuid().parse(c.req.param('assignmentId')),await jsonBody(c.req.raw))));
+    app.post('/api/v2/admin/sittings/:id/allocations/:assignmentId/state',async c=>c.json(await updateAllocationState(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),z.uuid().parse(c.req.param('assignmentId')),await jsonBody(c.req.raw))));
+    app.post('/api/v2/admin/assignments', async (c) => c.json(await createAssignment(pool, (await auth(c)).user, await jsonBody(c.req.raw)), 201));
     app.notFound(async (c) => {
         if (c.req.path.startsWith('/api/') || !['GET', 'HEAD'].includes(c.req.method))
             return c.json({ message: '入口不存在。' }, 404);
