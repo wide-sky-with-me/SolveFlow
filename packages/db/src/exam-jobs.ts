@@ -1,3 +1,4 @@
+// Decision: .agents/notes/implemented/architecture/2026-12-05-numeric-fill-score-control.md
 // Decision: .agents/notes/implemented/architecture/2026-11-03-exam-answer-presentation.md
 // Decision: .agents/notes/implemented/architecture/2026-11-02-managed-exam-foundation.md
 // Decision: .agents/notes/implemented/architecture/2026-11-03-durable-exam-reviews.md
@@ -8,15 +9,16 @@ import { z } from 'zod';
 import { AnswerCandidateSchema, SolveOutcomeSchema, type SolveOutcome } from '@solveflow/contracts/agent';
 import { ExamModuleSchema, type ExamUser } from '@solveflow/contracts/managed-exam';
 import { ExamTypeSchema } from '@solveflow/contracts/exam';
+import { selectSimulatedNumericValue } from '@solveflow/contracts/numeric-simulation';
 import { audit, conflict, event, hash, one, rows, scope, tx, type Queryable } from './exam-store.js';
 import { advanceCursor, openIncident } from './exam-review-state.js';
 import { attemptAssignment } from './exam-attempts.js';
 const jobWindow = `(CASE WHEN r.initiated_by IS NULL THEN (x.ended_at IS NULL OR x.end_reason='deadline') AND (a.closes_at IS NULL OR now()<a.closes_at+make_interval(secs=>s.accepted_job_grace_seconds)) ELSE now()<r.review_deadline AND EXISTS(SELECT 1 FROM exam_app.users staff WHERE staff.id=r.initiated_by AND staff.state='active' AND (EXISTS(SELECT 1 FROM exam_app.user_roles ur JOIN exam_app.roles role ON role.id=ur.role_id WHERE ur.user_id=staff.id AND (role.code='admin' OR (role.code='manager' AND s.manager_id=staff.id) OR (role.code='support' AND EXISTS(SELECT 1 FROM exam_app.staff_assignments f WHERE f.assignment_id=a.id AND f.staff_id=staff.id AND f.revoked_at IS NULL)))))) END)`;
-const jobSchema = z.object({ id: z.uuid(), slotId: z.uuid(), revisionId: z.uuid(), attemptId: z.uuid(), studentId: z.uuid(), exam: ExamTypeSchema, module: ExamModuleSchema, purpose: z.enum(['solve', 'verify']), sourceRunId: z.uuid().nullable(), modelService: ExamModelServiceRefSchema.nullable().optional(), leaseToken: z.uuid() });
+const jobSchema = z.object({ id: z.uuid(), slotId: z.uuid(), revisionId: z.uuid(), attemptId: z.uuid(), studentId: z.uuid(), exam: ExamTypeSchema, module: ExamModuleSchema, purpose: z.enum(['solve', 'verify']), sourceRunId: z.uuid().nullable(), modelService: ExamModelServiceRefSchema.nullable().optional(), planAction: z.enum(['original', 'simulate_alternative']).default('original'), leaseToken: z.uuid() });
 export type ExamJob = z.infer<typeof jobSchema>;
 export async function claimJob(pool: pg.Pool) {
     return tx(pool, async (c) => {
-        const job = (await rows(c, jobSchema, `SELECT jsonb_build_object('id',r.id,'slotId',r.slot_id,'revisionId',r.revision_id,'attemptId',q.attempt_id,'studentId',r.student_id,'exam',x.template_snapshot->>'exam','module',(SELECT m.rules_snapshot FROM exam_app.attempt_modules m WHERE m.id=q.module_id),'purpose',r.purpose,'sourceRunId',r.source_result_run_id,'modelService',CASE WHEN r.model_service_code IS NULL THEN NULL ELSE jsonb_build_object('code',r.model_service_code,'version',r.model_service_version) END,'leaseToken',$1::text) AS value FROM exam_app.answer_runs r JOIN exam_app.question_slots q ON q.id=r.slot_id JOIN exam_app.exam_attempts x ON x.id=q.attempt_id JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id JOIN exam_app.users u ON u.id=r.student_id WHERE r.status='queued' AND r.id=q.current_run_id AND r.cancel_requested_at IS NULL AND a.state IN ('assigned','completed') AND s.state='published' AND u.state='active' AND ${jobWindow} ORDER BY CASE WHEN r.slot_id=x.viewed_slot_id THEN 0 ELSE 1 END,r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`, [randomUUID()]))[0];
+        const job = (await rows(c, jobSchema, `SELECT jsonb_build_object('id',r.id,'slotId',r.slot_id,'revisionId',r.revision_id,'attemptId',q.attempt_id,'studentId',r.student_id,'exam',x.template_snapshot->>'exam','module',(SELECT m.rules_snapshot FROM exam_app.attempt_modules m WHERE m.id=q.module_id),'purpose',r.purpose,'sourceRunId',r.source_result_run_id,'modelService',CASE WHEN r.model_service_code IS NULL THEN NULL ELSE jsonb_build_object('code',r.model_service_code,'version',r.model_service_version) END,'planAction',coalesce((SELECT pi.action FROM exam_app.answer_plan_items pi JOIN exam_app.answer_plans pl ON pl.id=pi.plan_id WHERE pi.slot_id=q.id AND pl.state='frozen' ORDER BY pl.version DESC LIMIT 1),'original'),'leaseToken',$1::text) AS value FROM exam_app.answer_runs r JOIN exam_app.question_slots q ON q.id=r.slot_id JOIN exam_app.exam_attempts x ON x.id=q.attempt_id JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id JOIN exam_app.users u ON u.id=r.student_id WHERE r.status='queued' AND r.id=q.current_run_id AND r.cancel_requested_at IS NULL AND a.state IN ('assigned','completed') AND s.state='published' AND u.state='active' AND ${jobWindow} ORDER BY CASE WHEN r.slot_id=x.viewed_slot_id THEN 0 ELSE 1 END,r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`, [randomUUID()]))[0];
         if (!job)
             return null;
         await c.query(`UPDATE exam_app.answer_runs SET status='understanding',lease_owner=$2,lease_token=$2,lease_expires_at=now()+interval '45 seconds' WHERE id=$1`, [job.id, job.leaseToken]);
@@ -101,25 +103,57 @@ export async function finishJob(pool: pg.Pool, job: ExamJob, raw: SolveOutcome |
         const draft = (await rows(c, z.object({ answerText: z.string(), selectedOptions: z.unknown().nullable() }), `SELECT jsonb_build_object('answerText',answer_text,'selectedOptions',selected_options) AS value FROM exam_app.answer_drafts WHERE run_id=$1 AND slot_id=$2 AND student_id=$3`, [job.id, job.slotId, job.studentId]))[0] ?? null;
         await c.query('DELETE FROM exam_app.answer_drafts WHERE slot_id=$1 AND student_id=$2', [job.slotId, job.studentId]);
         if (completed && candidate?.kind === 'answer') {
-            const plan = await one(c, z.object({ id: z.uuid(), alternative: z.boolean(), seed: z.string() }), `SELECT jsonb_build_object('id',i.id,'alternative',i.action='simulate_alternative','seed',encode(p.seed,'hex')) AS value FROM exam_app.answer_plan_items i JOIN exam_app.answer_plans p ON p.id=i.plan_id WHERE i.slot_id=$1 AND p.state='frozen' ORDER BY p.version DESC LIMIT 1`, [job.slotId]);
+            const plan = await one(c, z.object({ id: z.uuid(), planId: z.uuid(), moduleId: z.uuid(), alternative: z.boolean(), seed: z.string() }), `SELECT jsonb_build_object('id',i.id,'planId',i.plan_id,'moduleId',q.module_id,'alternative',i.action='simulate_alternative','seed',encode(p.seed,'hex')) AS value FROM exam_app.answer_plan_items i JOIN exam_app.answer_plans p ON p.id=i.plan_id JOIN exam_app.question_slots q ON q.id=i.slot_id WHERE i.slot_id=$1 AND p.state='frozen' ORDER BY p.version DESC LIMIT 1`, [job.slotId]);
             let answer = candidate.answer;
             let selected = candidate.selectedOptions ?? null;
             let simulated = false;
             let notAppliedReason: string | null = null;
+            let mode: 'original' | 'practice_simulation' = plan.alternative ? 'practice_simulation' : 'original';
             if (plan.alternative) {
+                const responseType = candidate.problem.response?.type;
                 const options = candidate.problem.options;
                 const alternatives = options?.filter(o => !selected?.includes(o.label)) ?? [];
                 const alternative = alternatives.length ? alternatives[parseInt(hash(plan.seed + ':alt:' + job.slotId).slice(0, 8), 16) % alternatives.length] : undefined;
-                if (candidate.problem.response?.type === 'single-choice' && selected?.length === 1 && alternative) {
+                if (responseType === 'single-choice' && selected?.length === 1 && alternative) {
                     selected = [alternative.label];
                     answer = alternative.label;
                     simulated = true;
-                }
-                else
+                } else if (responseType === 'numeric') {
+                    const satSpr = job.exam === 'sat' || candidate.problem.response?.numericFormat === 'sat-spr';
+                    const selectorHash = parseInt(hash(plan.seed + ':num:' + job.slotId).slice(0, 8), 16);
+                    const result = selectSimulatedNumericValue({
+                        trueValue: candidate.responseValue,
+                        satSpr,
+                        verified: outcome.verified,
+                        hasMultipleValidAnswers: candidate.hasMultipleValidAnswers,
+                        plausibleWrongValues: candidate.plausibleWrongValues,
+                        selectorHash,
+                    });
+                    if (result.applied) {
+                        selected = null;
+                        answer = result.value;
+                        simulated = true;
+                    } else if (result.deferrable) {
+                        // Safe same-module quota deferral when a multi-answer numeric slot has no valid out-of-range distractor.
+                        const replacementCandidates = await rows(c, z.object({ id: z.uuid(), slotId: z.uuid() }), `SELECT jsonb_build_object('id',i.id,'slotId',i.slot_id) AS value FROM exam_app.answer_plan_items i JOIN exam_app.question_slots q ON q.id=i.slot_id WHERE i.plan_id=$1 AND q.module_id=$2 AND i.action='original' AND q.current_revision_id IS NULL AND q.skipped_at IS NULL AND q.id<>$3 ORDER BY q.position`, [plan.planId, plan.moduleId, job.slotId]);
+                        const target = replacementCandidates.length ? replacementCandidates[parseInt(hash(plan.seed + ':defer:' + job.slotId).slice(0, 8), 16) % replacementCandidates.length] : undefined;
+                        if (target) {
+                            await c.query(`UPDATE exam_app.answer_plan_items SET action='original' WHERE id=$1`, [plan.id]);
+                            await c.query(`UPDATE exam_app.answer_plan_items SET action='simulate_alternative' WHERE id=$1`, [target.id]);
+                            mode = 'original';
+                            notAppliedReason = null;
+                        } else {
+                            notAppliedReason = result.reason;
+                        }
+                    } else {
+                        notAppliedReason = result.reason;
+                    }
+                } else {
                     notAppliedReason = '当前作答结构不支持安全构造模拟选项。';
+                }
             }
             const presentationId = randomUUID();
-            await c.query('INSERT INTO exam_app.answer_presentations(id,slot_id,student_id,source_run_id,plan_item_id,mode,response_kind,answer_text,selected_options,is_simulated,policy_applied,not_applied_reason,display_verified,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11,$12,clock_timestamp())', [presentationId, job.slotId, job.studentId, job.id, plan.id, plan.alternative ? 'practice_simulation' : 'original', candidate.problem.response?.type ?? 'text', answer, selected ? JSON.stringify(selected) : null, simulated, notAppliedReason, !simulated && outcome.verified]);
+            await c.query('INSERT INTO exam_app.answer_presentations(id,slot_id,student_id,source_run_id,plan_item_id,mode,response_kind,answer_text,selected_options,is_simulated,policy_applied,not_applied_reason,display_verified,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11,$12,clock_timestamp())', [presentationId, job.slotId, job.studentId, job.id, plan.id, mode, candidate.problem.response?.type ?? 'text', answer, selected ? JSON.stringify(selected) : null, simulated, notAppliedReason, !simulated && outcome.verified]);
             await c.query('UPDATE exam_app.question_slots SET published_presentation_id=$2,completed_once_at=coalesce(completed_once_at,now()),version=version+1 WHERE id=$1', [job.slotId, presentationId]);
             await c.query('UPDATE exam_app.question_slots SET published_review_id=NULL WHERE id=$1', [job.slotId]);
             await advanceCursor(c, job.attemptId, job.slotId);

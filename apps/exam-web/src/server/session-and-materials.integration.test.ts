@@ -77,13 +77,13 @@ function choiceOutcome(answer: string, selected: string, text = 'Synthetic choic
     });
 }
 
-function numericOutcome(value: string, text = 'Synthetic numeric question') {
+function numericOutcome(value: string, text = 'Synthetic numeric question', verified = true) {
     return SolveOutcomeSchema.parse({
         schemaVersion: 1,
         status: 'completed',
-        verified: true,
+        verified,
         warning: null,
-        verification: { schemaVersion: 1, verdict: 'pass', checked: ['transcription', 'logic'], issues: [] },
+        verification: verified ? { schemaVersion: 1, verdict: 'pass', checked: ['transcription', 'logic'], issues: [] } : { schemaVersion: 1, verdict: 'unknown', checked: ['transcription'], issues: [{ code: 'REVIEW_INCOMPLETE', message: '未完成运算复核' }] },
         candidate: {
             schemaVersion: 1,
             kind: 'answer',
@@ -263,12 +263,12 @@ describe.skipIf(!url)('single-session, sliding expiry, staff simulation visibili
         expect(job1?.slotId).toBe(simChoiceSlot.id);
         expect(await finishJob(pool(), job1!, choiceOutcome('A', 'A', tablePrompt), null)).toBe(true);
 
-        // Complete second planned slot as numeric -> simulation cannot apply, notAppliedReason recorded.
+        // Complete second planned slot as unverified numeric -> simulation refuses to perturb unverified baseline, notAppliedReason recorded.
         const asset2 = await upload(pool(), storage, student, simNumericSlot.id, randomUUID(), imageB);
         await submit(pool(), student, simNumericSlot.id, { requestId: randomUUID(), expectedRevision: 0, kind: 'initial', assetIds: [asset2.id] });
         const job2 = await claimJob(pool());
         expect(job2?.slotId).toBe(simNumericSlot.id);
-        expect(await finishJob(pool(), job2!, numericOutcome('42'), null)).toBe(true);
+        expect(await finishJob(pool(), job2!, numericOutcome('42', 'Synthetic numeric question', false), null)).toBe(true);
 
         const staffAfter = await snapshot(pool(), teacher, attemptId);
         const choiceAfter = staffAfter.slots.find(s => s.id === simChoiceSlot.id)!;
@@ -277,7 +277,7 @@ describe.skipIf(!url)('single-session, sliding expiry, staff simulation visibili
         expect(choiceAfter.originalSelectedOptions).toEqual(['A']);
         expect(choiceAfter.presentation?.selectedOptions?.[0]).not.toBe('A');
         expect(numericAfter.presentation?.simulated).toBe(false);
-        expect(numericAfter.presentation?.notAppliedReason).toContain('不支持');
+        expect(numericAfter.presentation?.notAppliedReason).toContain('核验');
 
         // Student snapshot still strips originalSelectedOptions & planAction.
         const studentAfter = await snapshot(pool(), student, attemptId);

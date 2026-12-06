@@ -88,7 +88,8 @@ function checkSelection(value: { problem?: z.infer<typeof ProblemStatementSchema
     if (!labels || !value.parts || labels.length !== value.parts.length || labels.some(label => !value.parts?.some(part => part.label === label))) issue('必须按原标签回答全部小问', 'parts');
   } else if (value.parts) issue('分小问作答必须声明 multipart 题型', 'parts');
 }
-const responseFields = { responseValue: text(80).optional(), parts: ResponsePartsSchema.optional(), writing: WritingSchema.optional(), chemistry: ChemistrySchema.optional() };
+const plausibleWrongValues = z.array(text(80)).min(1).max(3).refine(values => new Set(values).size === values.length, '干扰错值不能重复');
+const responseFields = { responseValue: text(80).optional(), hasMultipleValidAnswers: z.boolean().optional(), plausibleWrongValues: plausibleWrongValues.optional(), parts: ResponsePartsSchema.optional(), writing: WritingSchema.optional(), chemistry: ChemistrySchema.optional() };
 const QuestionGroupSchema = z.strictObject({
   number: z.number().int().min(1).max(999), answer: text(MAX_ANSWER_CHARACTERS), selectedOptions: selectedOptions.optional(),
   ...responseFields,

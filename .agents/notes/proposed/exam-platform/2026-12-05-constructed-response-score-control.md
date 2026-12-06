@@ -1,6 +1,6 @@
 # 数学填空与简答题控分策略提案
 
-日期：2026-12-05。状态：proposed。范围：SAT数学自填数值题（SPR）与学科简答题控分方案设计（当前暂不实装）。
+日期：2026-12-05。状态：proposed。范围：学科简答题（`short-answer`）与开放作答控分方案设计（当前暂不实装；数值填空`numeric`/SAT SPR控分已落地至[数值填空控分决策](../../implemented/architecture/2026-12-05-numeric-fill-score-control.md)）。
 
 ## 背景
 

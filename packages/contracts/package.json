@@ -62,6 +62,10 @@
     "./exam-events": {
       "types": "./dist/exam-events.d.ts",
       "default": "./dist/exam-events.js"
+    },
+    "./numeric-simulation": {
+      "types": "./dist/numeric-simulation.d.ts",
+      "default": "./dist/numeric-simulation.js"
     }
   },
   "dependencies": {

@@ -10,13 +10,46 @@ function normalizeProblem(value: unknown): unknown {
   return value;
 }
 
+function normalizeSimulationHints(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  let result: Record<string, unknown> = record;
+  if ('hasMultipleValidAnswers' in result && result.hasMultipleValidAnswers === null) {
+    const { hasMultipleValidAnswers: _omit, ...rest } = result;
+    result = rest;
+  }
+  if ('plausibleWrongValues' in result) {
+    const raw = result.plausibleWrongValues;
+    if (raw === null) {
+      const { plausibleWrongValues: _omit, ...rest } = result;
+      result = rest;
+    } else if (Array.isArray(raw) && raw.every(item => item === null || typeof item === 'string' || (typeof item === 'number' && Number.isFinite(item)))) {
+      const cleaned: string[] = [];
+      for (const item of raw) {
+        if (item === null) continue;
+        const text = (typeof item === 'number' ? String(item) : item).trim();
+        if (text && text.length <= 80 && !cleaned.includes(text)) cleaned.push(text);
+      }
+      if (!cleaned.length) {
+        const { plausibleWrongValues: _omit, ...rest } = result;
+        result = rest;
+      } else {
+        result = { ...result, plausibleWrongValues: cleaned.slice(0, 3) };
+      }
+    }
+  }
+  return result;
+}
+
 /** Do not coerce answer values, options, question identities, evidence or verification. */
 export function normalizeGeneratedCandidate(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !('kind' in value) || value.kind !== 'answer' && value.kind !== 'clarification') return value;
-  const candidate = { ...value, ...('problem' in value ? { problem: normalizeProblem(value.problem) } : {}) };
-  if (!('questions' in value) || !Array.isArray(value.questions) || value.questions.length > 4) return candidate;
-  return { ...candidate, questions: value.questions.map((question: unknown) => {
-    if (!question || typeof question !== 'object' || Array.isArray(question) || !('problem' in question)) return question;
-    return { ...question, problem: normalizeProblem(question.problem) };
+  const normalized = normalizeSimulationHints({ ...value, ...('problem' in value ? { problem: normalizeProblem(value.problem) } : {}) });
+  if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized)) return normalized;
+  if (!('questions' in normalized) || !Array.isArray(normalized.questions) || normalized.questions.length > 4) return normalized;
+  return { ...normalized, questions: normalized.questions.map((question: unknown) => {
+    if (!question || typeof question !== 'object' || Array.isArray(question)) return question;
+    const withProblem = 'problem' in question ? { ...question, problem: normalizeProblem(question.problem) } : question;
+    return normalizeSimulationHints(withProblem);
   }) };
 }

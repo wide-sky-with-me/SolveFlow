@@ -99,12 +99,12 @@ export async function snapshot(pool: pg.Pool, actor: ExamUser, attemptId: string
         const isStaffViewer = actor.id !== value.studentId && actor.roles.some(r => r === 'admin' || r === 'manager' || r === 'support');
         if (isStaffViewer && value.simulation) {
             // Staff-only simulation projection: physically omitted from student responses.
-            const plans = await rows(c, z.object({ slotId: z.uuid(), action: z.enum(['original', 'simulate_alternative']), originalSelectedOptions: z.array(z.string().trim().min(1).max(10)).max(10).nullable() }), `SELECT jsonb_build_object('slotId',i.slot_id,'action',i.action,'originalSelectedOptions',CASE WHEN jsonb_typeof(o.outcome#>'{candidate,selectedOptions}')='array' THEN o.outcome#>'{candidate,selectedOptions}' ELSE NULL END) AS value FROM exam_app.answer_plan_items i JOIN exam_app.answer_plans pl ON pl.id=i.plan_id LEFT JOIN exam_app.question_slots q ON q.id=i.slot_id LEFT JOIN exam_app.answer_presentations pr ON pr.id=q.published_presentation_id LEFT JOIN exam_app.answer_runs rr ON rr.id=pr.source_run_id AND rr.revision_id=q.current_revision_id LEFT JOIN exam_app.run_results o ON o.run_id=rr.id WHERE i.attempt_id=$1 AND pl.id=(SELECT id FROM exam_app.answer_plans WHERE attempt_id=$1 AND state='frozen' ORDER BY version DESC LIMIT 1)`, [attemptId]);
+            const plans = await rows(c, z.object({ slotId: z.uuid(), action: z.enum(['original', 'simulate_alternative']), originalSelectedOptions: z.array(z.string().trim().min(1).max(10)).max(10).nullable(), originalResponseValue: z.string().trim().min(1).max(80).nullable() }), `SELECT jsonb_build_object('slotId',i.slot_id,'action',i.action,'originalSelectedOptions',CASE WHEN jsonb_typeof(o.outcome#>'{candidate,selectedOptions}')='array' THEN o.outcome#>'{candidate,selectedOptions}' ELSE NULL END,'originalResponseValue',CASE WHEN jsonb_typeof(o.outcome#>'{candidate,responseValue}')='string' AND length(trim(o.outcome#>>'{candidate,responseValue}')) BETWEEN 1 AND 80 THEN trim(o.outcome#>>'{candidate,responseValue}') ELSE NULL END) AS value FROM exam_app.answer_plan_items i JOIN exam_app.answer_plans pl ON pl.id=i.plan_id LEFT JOIN exam_app.question_slots q ON q.id=i.slot_id LEFT JOIN exam_app.answer_presentations pr ON pr.id=q.published_presentation_id LEFT JOIN exam_app.answer_runs rr ON rr.id=pr.source_run_id AND rr.revision_id=q.current_revision_id LEFT JOIN exam_app.run_results o ON o.run_id=rr.id WHERE i.attempt_id=$1 AND pl.id=(SELECT id FROM exam_app.answer_plans WHERE attempt_id=$1 AND state='frozen' ORDER BY version DESC LIMIT 1)`, [attemptId]);
             const byPlan = new Map(plans.map(item => [item.slotId, item]));
             value = { ...value, slots: value.slots.map(slot => {
                 const entry = byPlan.get(slot.id);
                 if (!entry) return slot;
-                return { ...slot, planAction: entry.action, ...(entry.action === 'simulate_alternative' ? { originalSelectedOptions: entry.originalSelectedOptions } : {}) };
+                return { ...slot, planAction: entry.action, ...(entry.action === 'simulate_alternative' ? { originalSelectedOptions: entry.originalSelectedOptions, originalResponseValue: entry.originalResponseValue } : {}) };
             }) };
         }
         if (!options.answerValues) return value;
@@ -130,7 +130,8 @@ export async function slotDetail(pool: pg.Pool, actor: ExamUser, slotId: string)
         const plan = (await rows(c, z.object({ action: z.enum(['original', 'simulate_alternative']) }), `SELECT jsonb_build_object('action',i.action) AS value FROM exam_app.answer_plan_items i JOIN exam_app.answer_plans pl ON pl.id=i.plan_id WHERE i.slot_id=$1 AND pl.state='frozen' ORDER BY pl.version DESC LIMIT 1`, [slotId]))[0];
         if (!plan) return value;
         const originalSelectedOptions = value.outcome && 'candidate' in value.outcome && value.outcome.candidate.kind === 'answer' ? value.outcome.candidate.selectedOptions ?? null : null;
-        return { ...value, slot: { ...value.slot, planAction: plan.action, ...(plan.action === 'simulate_alternative' ? { originalSelectedOptions } : {}) } };
+        const originalResponseValue = value.outcome && 'candidate' in value.outcome && value.outcome.candidate.kind === 'answer' ? value.outcome.candidate.responseValue ?? null : null;
+        return { ...value, slot: { ...value.slot, planAction: plan.action, ...(plan.action === 'simulate_alternative' ? { originalSelectedOptions, originalResponseValue } : {}) } };
     }, true);
 }
 export async function enterModule(pool: pg.Pool, actor: ExamUser, moduleId: string) {

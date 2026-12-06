@@ -25,6 +25,11 @@ describe('compact non-choice answers', () => {
     expect(answerValue({ answer: '答案：12 cm', selectedOptions: null })).toBe('12 cm');
     expect(answerValue({ answer: 'Na2CO3', selectedOptions: null })).toBe('Na2CO3');
     expect(answerValue({ answer: '6.02e23', selectedOptions: null })).toBe('6.02e23');
+    // Simulated numeric fill-in presentations omit responseValue and store the bare substituted value in answer.
+    expect(answerValue({ answer: '12', selectedOptions: null })).toBe('12');
+    expect(answerValue({ answer: '-3/2', selectedOptions: null })).toBe('-3/2');
+    expect(answerValue({ answer: '.25', selectedOptions: null })).toBe('.25');
+    expect(answerValue({ answer: '-.5', selectedOptions: null })).toBe('-.5');
     expect(answerValue({ answer: '答案：A\n答案：B', selectedOptions: null })).toBeNull();
     expect(answerValue({ answer: '**结果：' + 'a'.repeat(100) + '**', selectedOptions: null })).toBeNull();
   });

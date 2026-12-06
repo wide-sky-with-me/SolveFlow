@@ -33,8 +33,15 @@ function simulationSlotState(slot: ExamSlot): SimState {
     if (slot.presentation) return 'unapplied';
     return 'planned';
 }
-function formatChoiceList(list: readonly string[] | null | undefined) {
-    return list?.length ? list.join('/') : '—';
+function originalSimulationDisplay(slot: ExamSlot) {
+    if (slot.originalSelectedOptions?.length) return slot.originalSelectedOptions.join('/');
+    if (slot.originalResponseValue) return slot.originalResponseValue;
+    return null;
+}
+function shownSimulationDisplay(slot: ExamSlot) {
+    if (!slot.presentation) return null;
+    if (slot.presentation.selectedOptions?.length) return slot.presentation.selectedOptions.join('/');
+    return slot.presentation.answer.slice(0, 24);
 }
 const activityLabels: Record<ExamAttempt['activity'][number]['action'], string> = { select_slot: '切换到', select_module: '进入', skip_slot: '跳过', skip_module: '跳过模块' };
 type Detail = z.infer<typeof ExamDetailSchema>;
@@ -194,15 +201,15 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
           <details>
             <summary>查看控分题目明细（{plannedSimSlots.length} 题）</summary>
             <table className="simulation-ledger-table">
-              <thead><tr><th>题目</th><th>AI 原选</th><th>学生展示</th><th>状态</th></tr></thead>
+              <thead><tr><th>题目</th><th>AI 原答案</th><th>学生展示</th><th>状态</th></tr></thead>
               <tbody>
                 {plannedSimSlots.map(s => {
                     const st = simulationSlotState(s);
                     const label = st === 'applied' ? '已生效模拟' : st === 'unapplied' ? '未生效回退' : st === 'manual' ? '人工覆盖' : '预埋待答';
                     return <tr key={s.id}>
                         <td><button type="button" className="quiet" disabled={busy || editing} onClick={() => setSlotId(s.id)}>{moduleTitleById.get(s.moduleId) ?? ''} · 第{s.position}题</button></td>
-                        <td>{formatChoiceList(s.originalSelectedOptions)}</td>
-                        <td>{s.presentation ? (s.presentation.selectedOptions?.length ? formatChoiceList(s.presentation.selectedOptions) : s.presentation.answer.slice(0, 24)) : '—'}</td>
+                        <td>{originalSimulationDisplay(s) ?? '—'}</td>
+                        <td>{shownSimulationDisplay(s) ?? '—'}</td>
                         <td>{label}{s.presentation?.notAppliedReason ? `（${s.presentation.notAppliedReason}）` : ''}</td>
                     </tr>;
                 })}
@@ -221,7 +228,8 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
             return <section key={m.id}><h3>{m.title}</h3><div className="slot-grid">{moduleSlots.map(s => {
                 const reason = attempt.alerts.find(a=>a.slotId===s.id)?.reason, state = overviewState(s, reason), sim = simulationSlotState(s);
                 const simClass = sim === 'applied' ? ' slot-sim-applied' : sim === 'unapplied' ? ' slot-sim-unapplied' : sim === 'planned' ? ' slot-sim-planned' : '';
-                const simTag = sim === 'applied' ? `模拟错${s.originalSelectedOptions?.length && s.presentation?.selectedOptions?.length ? ` ${s.originalSelectedOptions.join('/')}→${s.presentation.selectedOptions.join('/')}` : ''}` : sim === 'unapplied' ? '未生效' : sim === 'planned' ? '预埋' : sim === 'manual' ? '人工覆盖' : null;
+                const orig = originalSimulationDisplay(s), shown = shownSimulationDisplay(s);
+                const simTag = sim === 'applied' ? `模拟错${orig && shown ? ` ${orig}→${shown}` : ''}` : sim === 'unapplied' ? '未生效' : sim === 'planned' ? '预埋' : sim === 'manual' ? '人工覆盖' : null;
                 return <button key={s.id} aria-label={m.title+' · 第'+s.position+'题'+(simTag?' · '+simTag:'')} aria-current={s.id===slotId?'step':undefined} className={overviewClass(state)+simClass+(s.id===slotId?' current':'')} title={editing ? '有未提交内容，请先保存或取消' : (simTag ? `${state.detail} · ${simTag}` : state.detail)} disabled={busy||editing} onClick={()=>setSlotId(s.id)}>{s.position}<SlotAnswerValue slot={s}/>{simTag ? <span className="slot-sim-tag">{simTag}</span> : <span className="navigation-phase overview-phase"><span className="slot-state-dot" aria-hidden="true"/>{state.label}</span>}{reason && <span className="section-answer-alert" aria-label="待处理">!</span>}</button>;
             })}</div></section>;
         })}</section></>}
@@ -242,7 +250,7 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
             {problem && <QuestionContent problem={problem} selectedOptions={mode === 'manual' && draft?.choices ? draft.options : shownAnswer?.selectedOptions ?? []}/>}
           </section>
           <section className="review-response" aria-label="答案与处理">
-            {detail.slot.presentation && <div className="review-current-answer"><div className="section-head"><h3>学生当前答案</h3><span className="badge">{detail.slot.presentation.humanConfirmed ? '老师已确认' : detail.slot.presentation.simulated ? '错题模拟' : detail.slot.presentation.verified ? 'AI 已核验' : '待核验'}</span></div><AnswerSummary answer={shownAnswer ?? detail.slot.presentation} options={problem?.options}/>{detail.slot.presentation.simulated && detail.slot.originalSelectedOptions?.length && <p className="simulation-diff-line">AI 原选 {detail.slot.originalSelectedOptions.join('/')} → 学生展示 {detail.slot.presentation.selectedOptions?.join('/') ?? detail.slot.presentation.answer}</p>}{detail.slot.presentation.notAppliedReason && <p className="simulation-not-applied" role="status">控分未生效：{detail.slot.presentation.notAppliedReason}</p>}</div>}
+            {detail.slot.presentation && <div className="review-current-answer"><div className="section-head"><h3>学生当前答案</h3><span className="badge">{detail.slot.presentation.humanConfirmed ? '老师已确认' : detail.slot.presentation.simulated ? '错题模拟' : detail.slot.presentation.verified ? 'AI 已核验' : '待核验'}</span></div><AnswerSummary answer={shownAnswer ?? detail.slot.presentation} options={problem?.options}/>{detail.slot.presentation.simulated && detail.slot.originalSelectedOptions?.length && <p className="simulation-diff-line">AI 原选 {detail.slot.originalSelectedOptions.join('/')} → 学生展示 {detail.slot.presentation.selectedOptions?.join('/') ?? detail.slot.presentation.answer}</p>}{detail.slot.presentation.simulated && !detail.slot.originalSelectedOptions?.length && detail.slot.originalResponseValue && <p className="simulation-diff-line">AI 原值 {detail.slot.originalResponseValue} → 学生展示 {detail.slot.presentation.answer}</p>}{detail.slot.presentation.notAppliedReason && <p className="simulation-not-applied" role="status">控分未生效：{detail.slot.presentation.notAppliedReason}</p>}</div>}
             {editing && <p className="muted review-draft-note">有未提交内容，保存或取消后可切换题目。</p>}
             <div className="review-panel" role="tabpanel" id={modeId+'-manual-panel'} aria-labelledby={modeId+'-manual'} hidden={mode !== 'manual'}>
             <ErrorText error={mode === 'manual' ? failure : ''}/>

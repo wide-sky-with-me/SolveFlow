@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
-  AgentInputSchema, SolverInputSchema, VerifierInputSchema, NormalizedImageSchema, SolverCandidateSchema, VerificationSchema,
+  AgentInputSchema, BriefSolverCandidateSchema, SolverInputSchema, VerifierInputSchema, NormalizedImageSchema, SolverCandidateSchema, VerificationSchema,
   PublicAgentEventSchema, SafeAgentErrorSchema, ToolEvidenceSchema,
   makeSafeAgentError, normalizeGeneratedCandidate, parseCandidateWithEvidence, parseVerificationForCandidate,
 } from "./agent.js";
@@ -66,6 +67,41 @@ describe('generated source number compatibility', () => {
       expect(SolverCandidateSchema.safeParse(normalizeGeneratedCandidate(value)).success).toBe(false);
     }
     expect(normalizeGeneratedCandidate({ schemaVersion: 1, verdict: 'pass', sourceNumber: 63 })).toEqual({ schemaVersion: 1, verdict: 'pass', sourceNumber: 63 });
+  });
+  it('normalizes optional numeric simulation hints cleanly and keeps BriefSolverCandidateSchema JSON-schema serializable', () => {
+    const raw = {
+      ...answer(),
+      problem: { ...answer().problem, response: { type: 'numeric', numericFormat: 'sat-spr' } },
+      responseValue: '24',
+      hasMultipleValidAnswers: null,
+      plausibleWrongValues: [' 12 ', 12, '', null, '48', '6', '99'],
+    };
+    const normalized = SolverCandidateSchema.parse(normalizeGeneratedCandidate(raw));
+    expect(normalized.kind).toBe('answer');
+    if (normalized.kind === 'answer') {
+      expect(normalized).not.toHaveProperty('hasMultipleValidAnswers');
+      expect(normalized.plausibleWrongValues).toEqual(['12', '48', '6']);
+    }
+    const emptyHints = SolverCandidateSchema.parse(normalizeGeneratedCandidate({
+      ...answer(),
+      problem: { ...answer().problem, response: { type: 'numeric' } },
+      responseValue: '24',
+      hasMultipleValidAnswers: true,
+      plausibleWrongValues: [],
+    }));
+    if (emptyHints.kind === 'answer') {
+      expect(emptyHints.hasMultipleValidAnswers).toBe(true);
+      expect(emptyHints).not.toHaveProperty('plausibleWrongValues');
+    }
+    // Reject unexpected non-scalar elements inside plausibleWrongValues.
+    expect(SolverCandidateSchema.safeParse(normalizeGeneratedCandidate({
+      ...answer(),
+      plausibleWrongValues: [{ bad: true }],
+    })).success).toBe(false);
+    // BriefSolverCandidateSchema must serialize to JSON Schema without throwing.
+    const schemaJson = JSON.stringify(z.toJSONSchema(BriefSolverCandidateSchema));
+    expect(schemaJson).toContain('hasMultipleValidAnswers');
+    expect(schemaJson).toContain('plausibleWrongValues');
   });
 });
 
