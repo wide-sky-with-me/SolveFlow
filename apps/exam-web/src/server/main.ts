@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
-import { bootstrap, connectDatabase, createTemplate, expireExams, migrate, templates } from '@solveflow/db';
+import { bootstrap, connectDatabase, createTemplate, expireExams, hasRequiredMigrations, migrate, templates } from '@solveflow/db';
 import { loadExamConfig, type ExamStorageConfig } from './config.js';
 import { createExamService, hashPassword } from './service.js';
 import { LocalExamStorage, PrivateS3Storage, type ExamStorage } from './storage.js';
@@ -45,6 +45,10 @@ async function main() {
             await migrate(database.pool);
             console.info(JSON.stringify({ event: 'exam.migration.complete' }));
         }
+        else if (!await hasRequiredMigrations(database.pool)) {
+            process.exitCode = 1;
+            console.error(JSON.stringify({ event: 'exam.process.failed', role, code: 'EXAM_MIGRATION_REQUIRED' }));
+        }
         else if (role === 'bootstrap') {
             const existing = await database.pool.query(`SELECT u.id FROM exam_app.users u JOIN exam_app.user_roles ur ON ur.user_id=u.id JOIN exam_app.roles r ON r.id=ur.role_id WHERE r.code='admin' LIMIT 1`);
             if (!existing.rowCount) {
@@ -59,9 +63,6 @@ async function main() {
             console.info(JSON.stringify({ event: 'exam.bootstrap.complete' }));
         }
         else {
-            const version = await database.pool.query('SELECT 1 FROM solveflow_migrations WHERE version=13');
-            if (version.rowCount !== 1)
-                throw new Error('EXAM_MIGRATION_REQUIRED');
             await storage.verifyAccess?.();
             if (config.redisUrl)
                 cache = await connectCache(config.redisUrl);

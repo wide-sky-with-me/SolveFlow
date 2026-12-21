@@ -4,7 +4,11 @@ export { Dialog } from '@solveflow/web-ui/dialog';
 import { Icon } from '@solveflow/web-ui/icons';
 import { Feedback } from '@solveflow/web-ui/feedback';
 export { Feedback } from '@solveflow/web-ui/feedback';
-export function Brand() { return <span className="brand"><span className="brand-mark"><Icon name="camera"/></span><span className="brand-name">SolveFlow</span></span>; }
+export function Brand() { return <span className="brand"><span className="brand-mark" aria-hidden="true">
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="5" y="5" width="14" height="14" rx="3"/><path d="m8.5 12 2.3 2.3 4.7-4.6"/>
+    </svg>
+</span><span className="brand-name">SolveFlow</span></span>; }
 export function Notice({ message, onClose }: {
     message: string;
     onClose: () => void;

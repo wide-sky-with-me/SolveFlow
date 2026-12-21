@@ -11,11 +11,63 @@ import { admitCall, claimJob, finishJob, heartbeatJob, jobImages, jobVerificatio
 import type { ExamStorage } from './storage.js';
 import { prepareActViews, solverImage } from './images.js';
 export type ExamSolver = (job: ExamJob, signal: AbortSignal, onEvent: (event: PublicAgentEvent) => void) => Promise<SolveOutcome>;
-export function buildExamSolverMessage(job: Pick<ExamJob, 'purpose' | 'planAction' | 'module'>): string {
-    const numericSimulationHint = job.purpose === 'solve' && job.planAction === 'simulate_alternative' && job.module.responseKinds.includes('numeric')
+type SolverTask = Pick<ExamJob, 'purpose' | 'planAction' | 'module'> &
+    Partial<Pick<ExamJob, 'exam' | 'simulationModule' | 'simulationVersion' | 'priorDifficulty' | 'noRankingChoice'>>;
+
+function needsAssessment(job: SolverTask) {
+    if (job.purpose !== 'solve' || !job.simulationModule) return false;
+    if (job.simulationVersion === 1) return true;
+    return !job.priorDifficulty && !job.noRankingChoice &&
+        job.module.responseKinds.some(k => k === 'single-choice' || k === 'numeric');
+}
+
+function solvingRubric({ exam, module: m }: SolverTask) {
+    if (exam === 'tmua') return '代入/常规变形/多步推理/隐含条件/构造证明';
+    if (exam === 'tara') return '明示/单步/多条件/隐含假设/反例排除强干扰';
+    if (exam === 'esat') return '识记/套公式/组合运算/模型迁移/多约束综合';
+    if (exam === 'ap') return '识记/概念应用/多步运算/跨概念推断/综合建模';
+    if (exam === 'act' && m.sectionCode === 'science') return '读图/比较/跨图计算/控制变量/假设冲突';
+    if (exam === 'act' && m.sectionCode === 'english') return '拼写/单条语法/句法辨析/语境修辞/全篇意图';
+    if (m.subject === 'english') return '常用词/局部规则/跨句证据定位/抽象词义或复杂句法/多证据强干扰';
+    return '直读/一步计算/多步变形/隐含约束建模/非常规综合';
+}
+
+// Decision: .agents/notes/implemented/architecture/2026-12-19-simulation-v3.md
+function knowledgeRubric({ exam, module: m }: SolverTask) {
+    if (exam === 'tmua') return '常识/课内公式/专门定理/定理迁移/非常规构造';
+    if (exam === 'tara') return '常识/基本关系/逻辑规则/规则迁移/复合逻辑体系';
+    if (m.subject === 'english') return '日常词义/基础语法/学术词或句法/罕见义或语法例外/专业术语';
+    if (exam === 'act' && m.sectionCode === 'science') return '常识/读图基础/实验原理/跨模型/非常规综合';
+    if (m.subject === 'math') return '常识/基础代数/专项公式/跨概念/非常规构造';
+    if (exam === 'esat') return '题内给全/单项课内概念或公式/专项定律/跨单元/非常规理论';
+    return '常识/基本定义或公式/专项定律/跨概念/非常规理论';
+}
+
+function assessmentHint(job: SolverTask) {
+    if (!needsAssessment(job)) return '';
+    if (job.simulationVersion === 1)
+        return ' 在正确解答之外，以本考试普通考生为参照，给出顶层 difficulty。knowledge 衡量知识深度和迁移，solving 衡量推理、运算、干扰与证据整合。分别取整数 1（直接）、2（常规）、3（组合）、4（复杂）、5（非常规综合）。confidence 表示评估把握，图像模糊不提高难度，把握不足填 low。';
+    const satReading = job.exam === 'sat' && job.module.subject === 'english';
+    if (job.simulationVersion === 3) {
+        if (satReading)
+            return ' 顶层difficulty按限时普通SAT考生独立评1至5。knowledge只看决定答案的词义或语法：日常/基础/学术/生僻或例外/专业。solving看排除最强干扰所需：直读/单规则/跨句或多步/近义或嵌套/多证据冲突。图糊或存疑填confidence=low。免解释。';
+        if (job.exam === 'sat' || (job.exam === 'act' && job.module.sectionCode === 'reading')) {
+            const knowledge = job.exam === 'act' ? '日常词/基础语法/学术词义/罕见义/术语' : knowledgeRubric(job);
+            return ` 顶层difficulty普通考生1至5。knowledge最低：${knowledge}。solving：${solvingRubric(job)}。图糊或存疑confidence=low。`;
+        }
+        return ` 顶层difficulty按限时普通考生各评1至5。knowledge取解题最低必需知识，不计步骤，临界取低：${knowledgeRubric(job)}。solving按必要步骤与干扰：${solvingRubric(job)}。图糊或存疑填confidence=low，免解释。`;
+    }
+    if (satReading)
+        return ' 顶层difficulty按限时普通SAT考生独立评两项，各取1至5级。knowledge按必要词义或语法门槛分日常/基础/学术/罕见/专业。solving按最难必要步骤分明示/单条规则/跨句推断/近义辨析或嵌套句法/多证据强干扰。图糊或把握不足填confidence=low，无需解释。';
+    return ` 顶层difficulty按普通考生评knowledge知识门槛、solving最短解法与干扰，各按1至5级：${solvingRubric(job)}。confidence不确定填low，图糊不加分。无需解释。`;
+}
+
+export function buildExamSolverMessage(job: SolverTask): string {
+    const difficultyHint = assessmentHint(job);
+    const numericSimulationHint = job.purpose === 'solve' && (job.simulationModule || job.planAction === 'simulate_alternative') && job.module.responseKinds.includes('numeric')
         ? ' 若本题为数值填空题(numeric)，请同时判断是否存在多个不同合法数值（如不等式或“一个可能值”，填 hasMultipleValidAnswers），并在 plausibleWrongValues 中提供 2 到 3 个符合本题格式、贴近常见失误且严格错误的备选数值（不可与正确答案等价）。'
         : '';
-    return `当前模块：${job.module.title}；题型范围：${job.module.responseKinds.join('、')}。${job.module.wordLimit ? '作文最多' + job.module.wordLimit + '词。' : ''}${job.module.promptChoices ? '题面有' + job.module.promptChoices + '个可选写作题，只完成学生所拍的一题，不把备选题展开。' : ''} 同一道题的小问完整保留；只解答当前题位。${numericSimulationHint}`;
+    return `当前模块：${job.module.title}；题型范围：${job.module.responseKinds.join('、')}。${job.module.wordLimit ? '作文最多' + job.module.wordLimit + '词。' : ''}${job.module.promptChoices ? '题面有' + job.module.promptChoices + '个可选写作题，只完成学生所拍的一题，不把备选题展开。' : ''} 同一道题的小问完整保留；只解答当前题位。${difficultyHint}${numericSimulationHint}`;
 }
 function callError(signal: AbortSignal, status?: number) {
     const reason: unknown = signal.reason;
@@ -39,7 +91,7 @@ export function modelSolver(pool: Pool, storage: ExamStorage, source: z.infer<ty
         const primary = images.find(i => i.role === 'primary');
         if (!primary)
             throw new Error('IMAGE_UNAVAILABLE');
-        const input = SolverInputSchema.parse({ schemaVersion: 1, role: 'solver', identity: { ownerId: job.studentId, sessionId: job.slotId, runId: job.id }, exam: job.exam, subject: job.module.subject, verificationTarget: await jobVerificationTarget(pool, job), answerMode: 'brief', verificationMode: 'automatic', message: buildExamSolverMessage(job), evidence: [], image: { bytes: await solverImage(await storage.get(primary.key, signal)), mimeType: 'image/jpeg' }, materials: await Promise.all(images.filter(i => i.role === 'material').map(async (i) => ({ id: i.id, image: { bytes: await storage.get(i.key, signal), mimeType: 'image/jpeg' } }))) });
+        const input = SolverInputSchema.parse({ schemaVersion: 1, role: 'solver', identity: { ownerId: job.studentId, sessionId: job.slotId, runId: job.id }, exam: job.exam, subject: job.module.subject, verificationTarget: await jobVerificationTarget(pool, job), answerMode: 'brief', verificationMode: 'automatic', message: buildExamSolverMessage(job), ...(needsAssessment(job) ? { assessDifficulty: true } : {}), evidence: [], image: { bytes: await solverImage(await storage.get(primary.key, signal)), mimeType: 'image/jpeg' }, materials: await Promise.all(images.filter(i => i.role === 'material').map(async (i) => ({ id: i.id, image: { bytes: await storage.get(i.key, signal), mimeType: 'image/jpeg' } }))) });
         let dispatchRole: 'solver' | 'verifier' = 'solver';
         let activeProgress: { errorCode: string | null } | undefined;
         const report = (event: PublicAgentEvent) => { if (event.type === 'run.status') {

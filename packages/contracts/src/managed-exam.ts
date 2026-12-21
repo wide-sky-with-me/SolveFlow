@@ -7,9 +7,10 @@
 // Decision: .agents/notes/implemented/architecture/2026-11-03-durable-exam-reviews.md
 import { z } from 'zod';
 import { ExamTypeSchema } from './exam.js';
-import { SolveOutcomeSchema, ProblemStatementSchema, MAX_ANSWER_CHARACTERS } from './agent.js';
+import { SolveOutcomeSchema, ProblemStatementSchema, MAX_ANSWER_CHARACTERS, DifficultySchema, type Difficulty } from './agent.js';
 import { MAX_MATERIAL_IMAGES, MAX_QUESTION_IMAGE_BYTES } from './material.js';
 export const EXAM_SOURCE_IMAGE_BYTES = 10 * 1024 * 1024;
+export const EXAM_SOURCE_IMAGE_PIXELS = 20_000_000;
 export const EXAM_MODEL_IMAGE_BYTES = 4 * 1024 * 1024;
 export const ExamMediaViewSchema = z.enum(['model', 'source', 'thumbnail']);
 export type ExamMediaView = z.infer<typeof ExamMediaViewSchema>;
@@ -53,7 +54,8 @@ export type ExamAssignment = z.infer<typeof ExamAssignmentSchema>;
 export const ExamSubmissionSchema = z.strictObject({ requestId: id, expectedRevision: z.number().int().min(0), kind: z.enum(['initial', 'retake', 'supplement']), assetIds: z.array(id).min(1).max(EXAM_MATERIAL_COUNT + 1).refine(v => new Set(v).size === v.length) });
 export type ExamSubmission = z.infer<typeof ExamSubmissionSchema>;
 export const ExamSubmissionReceiptSchema = z.strictObject({ runId: id.nullable() });
-export const ExamSharedMaterialItemSchema = z.strictObject({ assetIds: uniqueIds(EXAM_MATERIAL_COUNT).min(1), slotIds: uniqueIds(100).min(1) });
+export const EXAM_SHARED_MATERIAL_MAX_SLOTS = 100;
+export const ExamSharedMaterialItemSchema = z.strictObject({ assetIds: uniqueIds(EXAM_MATERIAL_COUNT).min(1), slotIds: uniqueIds(EXAM_SHARED_MATERIAL_MAX_SLOTS).min(1) });
 export const ExamSharedMaterialsSchema = z.strictObject({ requestId: id, items: z.array(ExamSharedMaterialItemSchema).min(1).max(16) });
 export type ExamSharedMaterials = z.infer<typeof ExamSharedMaterialsSchema>;
 export const ExamSharedMaterialsResultSchema = z.strictObject({ queuedSlotIds: z.array(id), preattachedSlotIds: z.array(id), runIds: z.array(id) });
@@ -96,7 +98,17 @@ export const ExamIssueQueueQuerySchema = z.strictObject({ limit: z.coerce.number
 export const ExamIssueQueueItemSchema = ExamAlertSchema.extend({ attemptId: id, studentId: id, studentName: text(80), title: text(120) });
 export type ExamIssueQueueItem = z.infer<typeof ExamIssueQueueItemSchema>;
 export const ExamIssueQueueSchema = z.strictObject({ items: z.array(ExamIssueQueueItemSchema).max(100), total: z.number().int().nonnegative(), errorTotal: z.number().int().nonnegative().optional(), nextCursor: text(512).nullable() });
-export const ExamSlotSchema = z.strictObject({ id, moduleId: id, position: z.number().int().positive(), ordinal: z.number().int().positive(), revision: z.number().int().nonnegative(), status: z.enum(['empty', 'queued', 'understanding', 'solving', 'verifying', 'revising', 'completed', 'needs_clarification', 'failed', 'cancelled', 'interrupted']), completedOnce: z.boolean(), deferred: z.boolean().default(false), skipped: z.boolean().default(false), runId: id.nullable(), reviewId: id.nullable().default(null), errorCode: z.string().max(100).nullable(), presentation: ExamPresentationSchema.nullable(), draft: z.strictObject({ answer: text(MAX_ANSWER_CHARACTERS), selectedOptions: z.array(text(10)).max(10).nullable(), createdAt: z.iso.datetime({ offset: true }) }).nullable().default(null), images: z.array(z.strictObject({ id, role: z.enum(['primary', 'material']) })).max(EXAM_MATERIAL_COUNT + 1), pendingMaterials: z.array(z.strictObject({ id })).max(EXAM_MATERIAL_COUNT).default([]), planAction: z.enum(['original', 'simulate_alternative']).optional(), originalSelectedOptions: z.array(text(10)).max(10).nullable().optional(), originalResponseValue: text(80).nullable().optional() });
+export const SimulationDecisionSchema = z.enum([
+    'difficulty', 'fallback', 'deadline', 'recovery', 'deferred', 'unavailable', 'regular', 'retained',
+]);
+export type SimulationDecision = z.infer<typeof SimulationDecisionSchema>;
+export function difficultyScore({ knowledge, solving }: Difficulty) {
+    return (knowledge * 2 + solving * 3) / 5;
+}
+const planAction = z.enum(['original', 'simulate_alternative']);
+export const ExamSlotSchema = z.strictObject({ id, moduleId: id, position: z.number().int().positive(), ordinal: z.number().int().positive(), revision: z.number().int().nonnegative(), status: z.enum(['empty', 'queued', 'understanding', 'solving', 'verifying', 'revising', 'completed', 'needs_clarification', 'failed', 'cancelled', 'interrupted']), completedOnce: z.boolean(), deferred: z.boolean().default(false), skipped: z.boolean().default(false), runId: id.nullable(), reviewId: id.nullable().default(null), errorCode: z.string().max(100).nullable(), presentation: ExamPresentationSchema.nullable(), draft: z.strictObject({ answer: text(MAX_ANSWER_CHARACTERS), selectedOptions: z.array(text(10)).max(10).nullable(), createdAt: z.iso.datetime({ offset: true }) }).nullable().default(null), images: z.array(z.strictObject({ id, role: z.enum(['primary', 'material']) })).max(EXAM_MATERIAL_COUNT + 1), pendingMaterials: z.array(z.strictObject({ id })).max(EXAM_MATERIAL_COUNT).default([]), planAction: planAction.optional(),
+    initialPlanAction: planAction.optional(), difficulty: DifficultySchema.optional(), simulationDecision: SimulationDecisionSchema.optional(),
+    originalSelectedOptions: z.array(text(10)).max(10).nullable().optional(), originalResponseValue: text(80).nullable().optional() });
 export type ExamSlot = z.infer<typeof ExamSlotSchema>;
 export const ExamTimingSchema = z.strictObject({
     startedAt: z.iso.datetime({ offset: true }).nullable(), endedAt: z.iso.datetime({ offset: true }).nullable(),

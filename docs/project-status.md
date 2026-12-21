@@ -1,14 +1,14 @@
 # 发布状态与待办
 
-腾讯云中心考试核对至2026-12-03。其他环境的版本和验收日期见各自记录。
+腾讯云中心考试与 Mac Web 核对至 2026-12-13。其他环境的版本和验收日期见各自记录。
 
 ## 本机与远程版本
 
 | 环境 | 版本与范围 | 证据 |
 | --- | --- | --- |
 | 本机 Web 3100 | 保留10/29工作台构建；本轮只改API易私有预设，服务未启动 | [工作台与草稿](postmortem/2026-10-29-ui-workbench-repair.md) |
-| 远程 Mac Web 3131 | main`20261109-main-encoded-205650`，共享修复及静态压缩；两HTTPS入口、模型及32/32保留 | [本轮发布](postmortem/2026-11-09-main-mac-progress-release.md) |
-| 腾讯云中心考试 | 12/03 限流回收、COS题图与旧卷下线，schema13 | [本轮治理](postmortem/2026-12-03-login-throttle-and-host-memory.md)、[COS迁移](postmortem/2026-12-01-lighthouse-cos-media.md) |
+| 远程 Mac Web 3131 | main `20261213-main-ux-network`，双 HTTPS 入口，32/32 | [发布版本](postmortem/2026-12-13-exam-ui-network.md) |
+| 腾讯云中心考试 | `20261213-exam-math`，选项和答案支持独立分式，迁移 14 | [发布验收](postmortem/2026-12-13-exam-math.md) |
 | Android / iOS | 工作区0.1.82/build83；Android隔离模拟器、iOS三项XCTest及真机目标编译已有验收；IPA未签名，真机与发行另验 | [模拟器与修复](postmortem/2026-10-30-android-emulator.md)、[前轮PDF](postmortem/2026-10-30-native-pdf.md) |
 
 入口：[Web](cookbook/local-web.md)、[报告](postmortem/README.md#按问题查报告)。两分支提交前核对见[整理记录](postmortem/2026-11-11-branch-commit-check.md)。
@@ -30,15 +30,16 @@
 
 ## 中心考试分支
 
-后端与存储核对至2026-12-03。各项验收日期以对应报告为准。[慢题调查](postmortem/2026-11-09-cloud-model-latency.md)仍为历史证据，Mac沿旧记录。
+历史性能见[慢题调查](postmortem/2026-11-09-cloud-model-latency.md)。
 
 | 范围 | 当前记录与限制 | 证据 |
 | --- | --- | --- |
+| 难题优先 | 迁移 17 后新入场启用第三版，未上线 | [对照验收](postmortem/2026-12-19-simulation-v3.md) |
 | 已发布界面 | 教师三面板、组合查询、静默同步；补图说明、换图恢复、中文搜索、通知与窄屏按钮已修复 | [界面巡查](postmortem/2026-11-17-managed-ui-audit.md)、[补图验收](postmortem/2026-11-17-managed-supplement-notices.md) |
-| 已发布后端 | 双维限流、过期回收、上海COS题图，schema13；持续负载未验 | [本轮治理](postmortem/2026-12-03-login-throttle-and-host-memory.md)、[COS迁移](postmortem/2026-12-01-lighthouse-cos-media.md)、[隔离性能](postmortem/2026-11-09-managed-backend-performance.md) |
+| 已发布后端 | 共享材料、单会话、数值填空模拟、迁移检查。上海 COS 存放题图，持续负载未验 | [本轮发布](postmortem/2026-12-13-exam-migration-readiness.md)、[限流与回收](postmortem/2026-12-03-login-throttle-and-host-memory.md)、[COS 迁移](postmortem/2026-12-01-lighthouse-cos-media.md) |
 | 场次与学生交互 | 两级改名/归档/成员汇总、教师独立消息、考试记录分类及选项/填空答案预览已有实现及隔离证据 | [场次与消息](postmortem/2026-11-07-exam-history-messages-events.md)、[答案预览](postmortem/2026-11-07-non-choice-answer-values.md) |
-| 线上入口与账号 | 三入口、电脑/窄屏登录页通过，账号密码保留；本轮登录后业务及学生当前密码未验 | [本轮发布](postmortem/2026-11-17-managed-platform-deployment.md)、[旧账号核对](postmortem/2026-11-08-managed-platform-deployment.md) |
-| 本地逻辑与界面复核 | 本轮224项相关隔离回归通过；模型准确率与iPhone真机另验 | [界面巡查](postmortem/2026-11-17-managed-ui-audit.md)、[逻辑巡查](postmortem/2026-11-07-platform-logic-ui-audit.md)、[看板整合](postmortem/2026-11-08-dashboard-consolidation.md) |
+| 线上入口与账号 | 正式 HTTPS 入口及桌面、窄屏登录页通过，旧 HTTP 试用端口未运行。未用生产账号登录 | [入口现状](cookbook/managed-exam-http-trial.md#当前腾讯云入口)、[本轮发布](postmortem/2026-12-13-exam-ui-network.md) |
+| 本地逻辑与界面复核 | 70 项考试单测、298 项隔离集成回归通过。模型准确率与 iPhone 真机另验 | [本轮回归](postmortem/2026-12-13-exam-ui-network.md#验证结果)、[界面巡查](postmortem/2026-11-17-managed-ui-audit.md) |
 | 输入及计时历史验收 | HEIC、临时拍题、定时/不限时与双方结束已有发布记录；不能将旧版成绩累计为当前版本验收 | [相机与输入](postmortem/2026-11-04-iphone-camera-practice.md)、[考试计时](postmortem/2026-11-04-exam-timing.md) |
 | 生产与真机缺口 | 真题质量、持续负载、跨机恢复、目标分数规划及iPhone后台/低内存仍须独立验收 | [当前边界](subsystems/managed-exams.md#当前限制)、[iPhone验收边界](postmortem/2026-11-03-iphone-input-background.md) |
 

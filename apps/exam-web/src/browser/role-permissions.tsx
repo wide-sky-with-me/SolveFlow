@@ -174,7 +174,7 @@ function RoleMembersDialog({
     }
 
     return (
-        <Dialog title={`管理角色成员 · ${role.name}`} onClose={() => { if (!busy) onClose(); }}>
+        <Dialog title={`管理角色成员 · ${role.name}`} closeDisabled={busy} onClose={onClose}>
             <div className="role-members-dialog">
                 <ErrorText error={error}/>
                 {notice && <Feedback tone="success">{notice}</Feedback>}
@@ -395,8 +395,9 @@ export function RolePermissions({ currentUser, onUsersChanged }: { currentUser: 
             {editing && (
                 <Dialog
                     title={`编辑角色说明 · ${ROLE_SPECS[editing.code].defaultName}`}
+                    closeDisabled={busy}
                     notice={saveError ? <ErrorText error={saveError}/> : null}
-                    onClose={() => { if (!busy) setEditing(null); }}
+                    onClose={() => setEditing(null)}
                 >
                     <form onSubmit={e => void saveProfile(e)}>
                         <label>

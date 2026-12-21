@@ -471,9 +471,11 @@
   .home-detail-grid {
     grid-template-columns: minmax(0,1fr);
   }
-  .dashboard-home .console-metric small {
-    display: block;
-    margin: 6px 0 0;
+  .dashboard-home .console-metric strong {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    row-gap: 4px;
   }
   .dashboard-home .console-metric>div>span {
     margin-bottom: 10px;

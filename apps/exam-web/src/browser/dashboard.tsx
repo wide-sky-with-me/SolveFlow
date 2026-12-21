@@ -1,3 +1,4 @@
+import { useListMemory, useListScroll } from './console-view.js';
 // Decision: .agents/notes/implemented/architecture/2026-11-03-exam-console-dashboard.md
 import { useEffect, useState } from 'react';
 import type { z } from 'zod';
@@ -17,7 +18,7 @@ const number = (value: number) => value.toLocaleString('zh-CN');
 export function StudentProgressTable({ progress, onWatch, limit }: { progress: Progress[]; onWatch: (id: string) => void; limit?: number }) {
     const sorted = [...progress].sort((a,b) => b.attention-a.attention || b.active-a.active || Number(b.online)-Number(a.online) || a.studentName.localeCompare(b.studentName));
     const rows = limit ? sorted.slice(0, limit) : sorted;
-    return <div className="table-wrap console-table student-progress-table"><table role="table"><colgroup><col className="progress-student"/><col className="progress-position-column"/><col className="progress-number" span={3}/><col className="progress-status-column"/><col className="progress-duration"/><col className="progress-action"/></colgroup><thead><tr><th>学生 / 考试</th><th>当前位置</th><th>已有答案</th><th>AI 核验</th><th>待处理</th><th>状态</th><th>用时</th><th>操作</th></tr></thead><tbody>{rows.map(p => <tr role="row" className="student-row" key={p.assignmentId} onClick={() => { if(p.attemptId) onWatch(p.attemptId); }}>
+    return <div className="table-wrap console-table student-progress-table"><table role="table"><colgroup><col className="progress-student"/><col className="progress-position-column"/><col className="progress-number" span={3}/><col className="progress-status-column"/><col className="progress-duration"/><col className="progress-action"/></colgroup><thead><tr><th>学生 / 考试</th><th>当前位置</th><th>已有答案</th><th>AI 核验</th><th>待处理</th><th>状态</th><th>用时</th><th>操作</th></tr></thead><tbody>{rows.map(p => <tr role="row" className="student-row" data-online={p.online || undefined} data-attention={p.attention || undefined} data-watch={!!p.attemptId || undefined} key={p.assignmentId} onClick={() => { if(p.attemptId) onWatch(p.attemptId); }}>
       <td role="cell" data-label="学生 / 考试"><strong title={p.studentName}>{p.studentName}</strong><span className="table-sub">{p.title}</span></td><td role="cell" data-label="当前位置"><span className="progress-position" title={p.moduleTitle ? p.moduleTitle+(p.currentPosition?' · 第'+p.currentPosition+'题':'') : '尚未进入'}><span className="progress-module-name">{p.moduleTitle || '尚未进入'}</span>{p.moduleTitle && p.currentPosition ? <span className="progress-question">{' · 第'+p.currentPosition+'题'}</span> : null}</span></td><td role="cell" data-label="已有答案">{p.answered} / {p.total}</td><td role="cell" data-label="AI 核验">{p.verified}</td><td role="cell" data-label="待处理">{p.attention ? <span className="badge red">{p.attention} 题</span> : '—'}</td><td role="cell" data-label="状态"><span className="progress-status"><span><i className={'connection-dot'+(p.online?' online':'')}/>{p.online?'在线':'离线'}</span>{p.active>0 && <span className="badge blue">处理中</span>}</span></td><td role="cell" data-label="用时"><ExamClock timing={p.timing} compact/></td><td role="cell" data-label="操作"><button className="quiet" disabled={!p.attemptId} onClick={e => {e.stopPropagation();if(p.attemptId)onWatch(p.attemptId);}}>查看</button></td>
     </tr>)}</tbody></table>{!rows.length && <p className="empty">暂无考试分配</p>}</div>;
 }
@@ -27,12 +28,15 @@ export function Dashboard({ onWatch, onIssues, onViewAll }: {
     onIssues: (reason?: string, sitting?: string) => void;
     onViewAll?: (sitting: string) => void;
 }) {
-    const [sitting, setSitting] = useState('');
+    const memory = useListMemory('overview');
+    const [sitting, setSitting] = useState(memory?.filters?.sittingId ?? '');
+    useEffect(() => { if (memory) memory.filters = { sittingId: sitting }; }, [memory, sitting]);
     const { data, error, errorStatus, loading, refreshing, refreshManually } = usePageResource(
         ExamDashboardSchema,
         '/admin/dashboard' + (sitting ? '?sittingId=' + encodeURIComponent(sitting) : ''),
     );
     useEffect(() => { if (sitting && errorStatus === 404) setSitting(''); }, [sitting, errorStatus]);
+    useListScroll(memory, !!data);
     const showIssues = (reason?: string) => onIssues(reason, sitting);
 
     const issuesPanel = data && <section className="panel issues-panel">
@@ -104,7 +108,7 @@ export function Dashboard({ onWatch, onIssues, onViewAll }: {
                 ].map(metric => <article className={'console-metric ' + metric.tone} key={metric.label}>
                     <div>
                         <span>{metric.label}</span>
-                        <strong>{number(metric.value)}{metric.extra && <small>{metric.extra}</small>}</strong>
+                        <strong><span className="metric-value" key={metric.value}>{number(metric.value)}</span>{metric.extra && <small>{metric.extra}</small>}</strong>
                     </div>
                     <span className="metric-icon"><Icon name={metric.icon}/></span>
                 </article>)}

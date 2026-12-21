@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -33,7 +33,15 @@ let admin:ExamUser,teacher:ExamUser,manager:ExamUser,student:ExamUser,other:Exam
 const master=randomBytes(32).toString('hex'),primary=models('primary'),backup=models('secondary');
 const checks: {url:string;authorization:string|null}[]=[],practiceRefs:Parameters<PracticeSolve>[0]['modelService'][]=[];
 async function request(path:string,cookie='',method='GET',body?:unknown){return service.app.request('/api/v2'+path,{method,headers:{origin,cookie,...body===undefined?{}:{'content-type':'application/json'}},...body===undefined?{}:{body:JSON.stringify(body)}});}
-async function login(username:string){const response=await request('/auth/login','','POST',{username,password});expect(response.status).toBe(200);return response.headers.get('set-cookie')?.split(';')[0]??'';}
+async function login(username: string) {
+    const response = await request('/auth/login', '', 'POST', { username, password });
+    expect(response.status).toBe(200);
+    const cookie = response.headers.get('set-cookie')?.split(';')[0] ?? '';
+    onTestFinished(async () => {
+        expect((await request('/auth/logout', cookie, 'POST')).status).toBe(200);
+    });
+    return cookie;
+}
 async function saved(code:'primary'|'backup'){const row=(await registry.list(admin)).find(row=>row.code===code);if(!row)throw new Error('NO_SERVICE_ROW');return row;}
 async function enqueue(owner:ExamUser){
     const assignment=await createAssignment(pool(),admin,{sittingId,studentId:owner.id});const attempt=await startAttempt(pool(),owner,assignment.id),slot=(await snapshot(pool(),owner,attempt.id)).slots[0];if(!slot)throw new Error('NO_SLOT');
@@ -58,7 +66,10 @@ describe.skipIf(!url)('managed model services',()=>{
         expect((await request('/me/model-service')).status).toBe(401);
         const cookie=await login('student'),response=await request('/me/model-service',cookie),text=await response.text(),data=ExamModelServiceSelectionSchema.parse(JSON.parse(text));
         expect(data).toMatchObject({selected:'primary',version:0});expect(data.services).toHaveLength(2);expect(text).not.toMatch(/https|synthetic-|keys|model_name|baseURL|contextWindow/);
-        for(const username of ['student','teacher','manager']){const identity=await login(username);expect((await request('/admin/model-services',identity)).status).toBe(404);expect((await request('/admin/model-services/primary',identity,'POST',{expectedVersion:1,name:'非法',enabled:false,models:null,keys:{solver:null,verifier:null,backup:null}})).status).toBe(404);}
+        for (const identity of [cookie, await login('teacher'), await login('manager')]) {
+            expect((await request('/admin/model-services',identity)).status).toBe(404);
+            expect((await request('/admin/model-services/primary',identity,'POST',{expectedVersion:1,name:'非法',enabled:false,models:null,keys:{solver:null,verifier:null,backup:null}})).status).toBe(404);
+        }
         const details=await request('/admin/model-services',await login('admin'));const raw=await details.text();expect(ExamModelServicesAdminSchema.parse(JSON.parse(raw))[0]?.hasKeys.solver).toBe(true);expect(raw).not.toContain('synthetic-primary-solver');expect(raw).not.toContain('ciphertext');
         expect((await request('/me/model-service',cookie,'POST',{code:'backup',expectedVersion:0,models:primary.models})).status).toBe(400);
     });

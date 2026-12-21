@@ -12,7 +12,7 @@
 
 登录后创建学生及老师账号（老师使用“老师/技术支持”身份），添加所需版本的考试模板。在“考试安排 → 场次”新建父场次，填写名称并选择类型与模板；进入“查看考试”，再“新建具体考试”设置名称、时间、学生、多位老师及答案模式。场次人员从下级分配自动汇总。
 
-两级“编辑”均可改名；具体考试“人员与错题配置”可追加学生、逐人改老师及入场前的错题配置。删除须确认，进行中的考试须先结束。规则见[场次分层](../subsystems/managed-exam-events.md)及[分配](../subsystems/managed-exam-allocations.md)。限定时间按浏览器时区填写、UTC保存；不限时间由学生点击开始，双方结束规则归[计时](../subsystems/managed-exam-timing.md)。错题模拟不承诺精确分数。
+两级“编辑”均可改名；具体考试“人员与错题配置”可追加学生、逐人改老师及入场前的[错题配置](../subsystems/managed-exam-simulation.md)。删除须确认，进行中的考试须先结束。规则见[场次分层](../subsystems/managed-exam-events.md)及[分配](../subsystems/managed-exam-allocations.md)。限定时间按浏览器时区填写、UTC保存；不限时间由学生点击开始，双方结束规则归[计时](../subsystems/managed-exam-timing.md)。错题模拟不承诺精确分数。
 
 ## 看板与统计
 
@@ -57,7 +57,7 @@ Chrome须安装到`/usr/bin/google-chrome`；`SOLVEFLOW_TEST_CHROME`仅部分夹
 
 ## 计时升级与回退
 
-应用启动要求迁移13；迁移12增加了图片索引。先备份、暂停新任务并等待活动请求收尾，运行全部migrate，再同步替换API、worker、events及前端。保留题图、答案和运行，不使用reset/drop升级。迁移7的不限时与结束语义仍适用，已有不限时数据不能回退到不支持NULL截止时间的版本。
+应用与 bootstrap 缺[迁移](../../packages/db/src/migrate.ts)时报 `EXAM_MIGRATION_REQUIRED`。读卷依赖[共享材料表](../../packages/db/migrations/0014_exam_shared_materials.sql)。[迁移 17](../../packages/db/migrations/0017_exam_simulation_v3.sql)保留旧计划，新入场启用[第三版策略](../subsystems/managed-exam-simulation.md)。停写、排空、备份后运行 migrate，再同步更新 API、worker、events 和前端。禁用 reset/drop，保留不限时数据的 NULL 截止时间。
 
 迁移9新增校验期草稿和答案变更通知；迁移10新增独立教师消息；迁移11把每条原考试包装为同名父场次，不合并同名记录、不改变原考试或分配ID。升级后检查旧学生记录、成员汇总及两级改名。旧接口新增考试仍自动建立默认父场次；回退应用会失去新分层及消息界面，数据库增量表应保留，不反向删除。失败保留备份与卷，在隔离库验证恢复。
 

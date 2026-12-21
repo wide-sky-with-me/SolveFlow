@@ -72,7 +72,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }
 
 .primary:active:not(:disabled) {
-  background: #2058c2;
+  background: var(--blue-active);
   box-shadow: inset 0 2px 4px #11213e26;
 }
 
@@ -180,10 +180,21 @@ dialog::backdrop {
   position: sticky;
   bottom: calc(-1 * var(--dialog-pad-y));
   margin-bottom: calc(-1 * var(--dialog-pad-y));
-  padding: 16px 0;
+  padding: 16px 0 max(16px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
   background: var(--surface);
   z-index: 2;
+}
+
+dialog .dialog-foot {
+  flex-shrink: 0;
+  padding: 12px 24px max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+dialog .dialog-foot .dialog-footer {
+  margin-top: 0;
 }
 
 .account-options, .appearance-options, .select-options {
@@ -234,7 +245,7 @@ dialog::backdrop {
   }
   .module-steps>button {
     min-width: 0;
-    padding: 10px 6px;
+    padding: 10px 3px;
   }
   .module-steps:has(>button:nth-child(5))>button {
     flex-shrink: 0;
@@ -242,15 +253,23 @@ dialog::backdrop {
   }
   .dialog-body>form>.dialog-footer {
     gap: 8px;
-    padding: 12px 0;
+    padding: 12px 0 max(12px, env(safe-area-inset-bottom));
   }
-  .dialog-body>form>.dialog-footer>button {
+  .dialog-body>form>.dialog-footer>button,
+  dialog .dialog-foot .dialog-footer>button {
     min-height: 44px;
     flex: 1;
+  }
+  dialog .dialog-foot {
+    padding: 12px 20px max(12px, env(safe-area-inset-bottom));
+  }
+  dialog .dialog-foot .dialog-footer {
+    gap: 8px;
   }
   .module-steps:not(:has(>button:nth-child(5))) .module-title {
     white-space: normal;
     overflow-wrap: anywhere;
+    text-wrap: balance;
     line-height: 1.35;
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -305,15 +324,10 @@ dialog::backdrop {
   }
 }
 
+/* Preserve fixed popup coordinates and the full height of touch targets during entry. */
 @keyframes ui-dialog-enter {
-  from {
-    opacity: 0;
-    transform: translateY(6px) scale(.985);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @keyframes ui-backdrop-enter {
@@ -345,4 +359,119 @@ dialog::backdrop {
     opacity: 1;
     transform: none;
   }
+}
+
+/* The sign-in screen uses the same surface, focus and action colors as the workspace. */
+.login-shell {
+  background: radial-gradient(ellipse at 50% 22%, var(--hero-end), transparent 70%), var(--canvas);
+  grid-template-columns: minmax(0, 1fr);
+  padding-block: max(72px, env(safe-area-inset-top)) max(32px, env(safe-area-inset-bottom));
+}
+.login-appearance { z-index: 2; }
+.login-card { box-shadow: 0 12px 44px #112d5410, var(--ui-card-shadow); }
+.login-card .brand-mark { width: 42px; height: 42px; }
+.login-card h1 { margin: 26px 0 22px; font-size: 26px; letter-spacing: -.03em; }
+.login-card label { margin: 18px 0 8px; color: var(--ink); font-weight: 550; }
+.login-field { position: relative; display: flex; align-items: center; color: var(--muted); }
+.login-field > .icon { position: absolute; left: 14px; width: 18px; height: 18px; pointer-events: none; }
+.login-field:focus-within { color: var(--accent-ink); }
+.login-field input:not([type=checkbox]):not([type=radio]) {
+  min-height: 50px;
+  padding-left: 43px;
+  color: var(--ink);
+  font-weight: 400;
+}
+.login-field input[name=password] { padding-right: 62px; }
+.login-visibility {
+  position: absolute;
+  right: 3px;
+  min-width: 52px;
+  padding: 0 10px;
+  font-size: 14px;
+  color: var(--accent-ink);
+  border-radius: 10px;
+}
+.login-visibility:focus-visible { outline-offset: -2px; }
+.login-card .primary { margin-top: 24px; min-height: 48px; font-size: 16px; }
+.login-card .primary > .icon { width: 18px; height: 18px; }
+.login-card .primary:not(:disabled) { box-shadow: 0 4px 10px #1658c829; }
+.login-card .error { margin-block: 16px 0; }
+.plain-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+.assignment-card:focus-within { box-shadow: 0 0 0 1px var(--art-back), var(--ui-card-shadow); }
+.home-answer-total strong, .console-metric strong, .home-attention-total strong {
+  font-variant-numeric: tabular-nums;
+}
+@media (hover: hover) {
+  .login-visibility:hover:not(:disabled),
+  .assignment-filter[aria-pressed=false]:hover:not(:disabled) { background: var(--secondary); color: var(--accent-ink); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .login-card, .student-content:not(.active-exam) > .page-title {
+    animation: ui-page-enter var(--ui-enter) var(--ui-ease);
+  }
+  .login-card .brand-mark path { animation: draw-check 260ms var(--ui-ease) 80ms backwards; }
+  :is(.primary, .secondary, .quiet, .assignment-filter, .icon-button, .home-attention-total) {
+    transition: transform var(--ui-fast) var(--ui-ease), background-color var(--ui-fast) ease,
+      box-shadow var(--ui-fast) ease, border-color var(--ui-fast) ease;
+  }
+  :is(.primary, .secondary, .quiet, .assignment-filter, .icon-button, .home-attention-total):not(:disabled):active {
+    transform: translateY(1px);
+  }
+  .sidebar nav button.selected::before { animation: nav-mark 180ms var(--ui-ease); }
+  .assignment-filter[aria-pressed=true] { animation: filter-select 160ms var(--ui-ease); }
+  .home-attention-total > .icon, .login-card .primary > .icon {
+    transition: transform var(--ui-fast) var(--ui-ease);
+  }
+  @media (hover: hover) {
+    .home-attention-total:hover > .icon, .login-card .primary:hover > .icon { transform: translateX(3px); }
+  }
+}
+@keyframes draw-check {
+  from { opacity: 0; transform: translateY(2px); }
+}
+@keyframes nav-mark {
+  from { opacity: .4; transform: scaleY(.4); }
+}
+@keyframes filter-select {
+  from { opacity: .7; transform: scale(.97); }
+}
+
+/* Stable geometry during polling, with feedback limited to the affected control. */
+.dashboard-home .console-metric, .home-content .panel, .management-tabs,
+.admin-content .panel, .student-question { box-shadow: var(--ui-card-shadow); }
+.dashboard-home .console-metric strong, .console-table, .pagination, .sync-time,
+.monitor-counts, .home-progress, .home-attention-total { font-variant-numeric: tabular-nums; }
+.dashboard-home .console-metric strong { letter-spacing: -.025em; }
+.dashboard-home .console-metric:first-child {
+  background-image: linear-gradient(112deg, var(--surface) 42%, var(--hero-end));
+}
+.admin-content .list-toolbar { row-gap: 10px; }
+.admin-content .list-toolbar:focus-within .list-search input:focus {
+  border-color: var(--accent-ink);
+  box-shadow: 0 0 0 3px var(--secondary);
+}
+.admin-content .student-row[data-attention] { box-shadow: inset 3px 0 var(--sf-warning-ink); }
+.admin-content .student-row[data-online] .table-sub { color: var(--accent-ink); }
+.student-question .current-answer:has(+ .with-answer) { margin-top: 0; padding-top: 0; }
+.student-question .capture-box.with-answer { border: none; }
+@media (hover:hover) {
+  .admin-content .console-table tbody tr:hover, .paged-panel tbody tr:hover { background-color: var(--field); }
+  .dashboard-home .student-row[data-watch] { cursor: pointer; }
+}
+@media (max-width:640px) {
+  .dashboard-home .console-metric { padding: 13px 14px; min-height: 86px; }
+  .dashboard-home .console-metric strong { font-size: 24px; }
+  .home-content .home-attention:has([data-pending]) { order: -1; }
+  .home-attention-total[data-pending] { min-height: 70px; padding: 10px 16px; }
+  .student-question > .section-head { margin-bottom: 12px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .student-row, .paged-panel tbody tr { transition: background-color 100ms ease-out; }
+  .console-metric strong > .metric-value { animation: ui-number-enter 160ms var(--ui-ease); display: inline-block; }
+  .current-answer .badge, .review-panel:not([hidden]) { animation: ui-number-enter 120ms ease-out; }
+  .review-mode-tabs button, .management-tabs button { transition: background-color 100ms ease-out, color 100ms ease-out; }
+}
+@keyframes ui-number-enter {
+  from { opacity: .7; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
 }

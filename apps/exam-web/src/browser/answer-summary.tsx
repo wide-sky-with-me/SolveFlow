@@ -1,3 +1,4 @@
+import { isStandaloneMath } from './standalone-math.js';
 import type { ExamPresentation } from '@solveflow/contracts/managed-exam';
 import { RichText } from './rich-text.js';
 import { answerValue } from './answer-value.js';
@@ -11,7 +12,7 @@ export function AnswerSummary({answer,options}: {answer: Answer; options?: reado
       {fill && <div className={'answer-fill feedback-tone-'+tone} aria-label="填空答案"><AnswerValueText value={fill}/></div>}
       {answer.selectedOptions?.map(label => {
           const option = options?.find(option => option.label === label);
-          return <div className="answer-choice-row" key={label}><strong className={'answer-options feedback-tone-'+tone}>{label}</strong>{option && <div className="answer-choice-text" title={option.text}><RichText text={option.text}/></div>}</div>;
+          return <div className="answer-choice-row" key={label}><strong className={'answer-options feedback-tone-'+tone}>{label}</strong>{option && <div className="answer-choice-text" title={isStandaloneMath(option.text) ? undefined : option.text}><RichText text={option.text}/></div>}</div>;
       })}
       {(!fill || answer.answer.trim() !== fill) && <RichText text={answer.answer}/>}
     </div>;

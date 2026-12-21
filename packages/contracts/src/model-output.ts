@@ -1,3 +1,15 @@
+import { z } from 'zod';
+
+const level = z.number().int().min(1).max(5);
+export const DifficultySchema = z.strictObject({
+  knowledge: level,
+  solving: level,
+  confidence: z.enum(['low', 'medium', 'high']),
+  factors: z.array(z.enum(['knowledge_transfer', 'multi_step_reasoning', 'implicit_conditions',
+    'calculation_complexity', 'distractors', 'evidence_synthesis'])).max(3).optional(),
+});
+export type Difficulty = z.infer<typeof DifficultySchema>;
+
 /** Only generated model output uses this compatibility step; stored contracts stay strict.
  * Decision: .agents/notes/implemented/agent/2026-10-06-skill-paths-and-source-number.md */
 function normalizeProblem(value: unknown): unknown {
@@ -14,6 +26,10 @@ function normalizeSimulationHints(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const record = value as Record<string, unknown>;
   let result: Record<string, unknown> = record;
+  if ('difficulty' in result && !DifficultySchema.safeParse(result.difficulty).success) {
+    const { difficulty: _omit, ...rest } = result;
+    result = rest;
+  }
   if ('hasMultipleValidAnswers' in result && result.hasMultipleValidAnswers === null) {
     const { hasMultipleValidAnswers: _omit, ...rest } = result;
     result = rest;

@@ -24,6 +24,11 @@ import { build } from 'esbuild';
 import { createExamService, hashPassword } from './service.js';
 import { LocalExamStorage } from './storage.js';
 import { upload } from './images.js';
+async function revealPhotoActions(page: Page) {
+    const edit = page.getByRole('button', { name: '修改题图', exact: true });
+    await edit.or(page.getByRole('button', {name: '从相册选择', exact: true})).first().waitFor();
+    if (await edit.isVisible() && await edit.getAttribute('aria-expanded') === 'false') await edit.click();
+}
 async function enlargePicture(viewer: Locator) {
     const viewport = viewer.getByLabel('题目原图查看区域');
     await viewport.focus(); await viewport.press('+');
@@ -132,7 +137,8 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
     it('keeps legacy migrations intact and resume does not duplicate slots', async () => {
         expect((await startAttempt(pool(), student, assignmentId)).id).toBe(attemptId);
         expect((await snapshot(pool(), student, attemptId)).slots).toHaveLength(5);
-        expect((await pool().query('SELECT count(*) FROM solveflow_migrations')).rows[0]?.count).toBe('14');
+        expect((await pool().query('SELECT count(*) FROM solveflow_migrations')).rows[0]?.count).toBe('17');
+        expect((await pool().query('SELECT simulation_version FROM exam_app.answer_plans WHERE attempt_id=$1', [attemptId])).rows).toEqual([{ simulation_version: 1 }]);
         expect((await pool().query('SELECT e.id,e.title,s.event_id FROM exam_app.exam_sittings s JOIN exam_app.exam_events e ON e.id=s.event_id WHERE s.id=$1', [sittingId])).rows[0]).toMatchObject({ id: sittingId, event_id: sittingId, title: '合成考试' });
         expect((await pool().query('SELECT count(*) FROM solveflow_migrations WHERE version<=7')).rows[0]?.count).toBe('7');
         expect((await pool().query('SELECT id FROM owners WHERE id=$1', [legacyOwnerId])).rowCount).toBe(1);
@@ -649,6 +655,19 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
         expect(after.slots[0]).toMatchObject({ completedOnce: true, skipped: false });
         expect(after.alerts[0]?.slotId).toBe(first.id);
     });
+    it('boundary: rejects a migration ledger ending at v13 before bootstrap or worker startup', async () => {
+        // Give only the child processes a pre-upgrade ledger without changing the fixture's history.
+        const schema = 'before_materials_' + randomUUID().replaceAll('-', '');
+        await pool().query(`CREATE SCHEMA ${schema}`);
+        await pool().query(`CREATE VIEW ${schema}.solveflow_migrations AS SELECT * FROM public.solveflow_migrations WHERE version <= 13`);
+        const config = join(root, 'before-materials.json');
+        await writeFile(config, JSON.stringify({ schemaVersion: 1, origin, databaseUrl: url, storage: { type: 'local', root }, liveCalls: false }), { mode: 0o600 });
+        for (const role of ['bootstrap', 'worker']) {
+            const env = { ...process.env, PGOPTIONS: `-c search_path=${schema},public`, SOLVEFLOW_EXAM_CONFIG: config, SOLVEFLOW_EXAM_ROLE: role };
+            await expect(promisify(execFile)(process.execPath, [join(process.cwd(), 'apps/exam-web/dist/server.mjs')], { env, timeout: 8000 }))
+                .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('EXAM_MIGRATION_REQUIRED') });
+        }
+    });
     it('runs bundled migration and bootstrap without replacing existing credentials', async () => {
         const config = join(root, 'private-config.json');
         await writeFile(config, JSON.stringify({ schemaVersion: 1, origin, databaseUrl: url, storage: { type: 'local', root: join(root, 'entry-images') }, liveCalls: false }), { mode: 0o600 });
@@ -750,6 +769,8 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
             step = 'supplement';
             await page.getByRole('button', { name: '总览', exact: true }).click();
             await page.getByRole('dialog').getByRole('button', { name: '第1题', exact: true }).click();
+            await page.getByRole('dialog').waitFor({ state: 'hidden' });
+            await page.getByRole('button', { name: '修改题图', exact: true }).click();
             const materialChooser = page.waitForEvent('filechooser');
             await page.getByRole('button', { name: '补图', exact: true }).click();
             await (await materialChooser).setFiles({ name: 'material.png', mimeType: 'image/png', buffer: image });
@@ -1081,8 +1102,10 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
             await page.getByLabel('用户名', { exact: true }).fill('review_reload');
             await page.getByLabel('密码', { exact: true }).fill('synthetic-password-123');
             await page.getByRole('button', { name: '登录', exact: true }).click();
+            await revealPhotoActions(page);
             await page.getByRole('button', { name: '重拍本题', exact: true }).waitFor();
             await page.reload();
+            await revealPhotoActions(page);
             await page.getByRole('button', { name: '重拍本题', exact: true }).waitFor();
             const job = await claimJob(pool()); if (!job || job.slotId !== slot.id) throw new Error('WRONG_JOB');
             await finishJob(pool(), job, outcome(), null);
@@ -1730,7 +1753,7 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
             await page.emulateMedia({reducedMotion:'reduce'});expect(await board.locator('.orbit-value').evaluate(n=>getComputedStyle(n).animationName)).toBe('none');
             for(const width of [1280,768,390,320]){
                 await page.setViewportSize({width,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-                if(width<=390){const container=await board.locator('.home-attention').boundingBox(),panel=await board.locator('.issues-panel').boundingBox();if(!container||!panel)throw new Error('MISSING_ATTENTION_LAYOUT');expect(Math.abs(container.width-panel.width)).toBeLessThan(2);expect((await board.getByRole('button',{name:'查看待处理题',exact:true}).boundingBox())?.height).toBeGreaterThanOrEqual(44);}
+                if(width<=390){const container=await board.locator('.home-attention').boundingBox(),panel=await board.locator('.issues-panel').boundingBox();if(!container||!panel)throw new Error('MISSING_ATTENTION_LAYOUT');expect(Math.abs(container.width-panel.width)).toBeLessThan(2);expect(container.y).toBeLessThan((await board.locator('.students-panel').boundingBox())?.y ?? 0);expect((await board.getByRole('button',{name:'查看待处理题',exact:true}).boundingBox())?.height).toBeGreaterThanOrEqual(44);}
             }
             payload=ExamDashboardSchema.parse({...payload,summary:{students:0,online:0,total:0,answered:0,verified:0,humanConfirmed:0,active:0,attention:0},modules:[],students:[],issues:[{reason:'image_incomplete',count:0}],distribution:payload.distribution.map(item=>({...item,count:0})),throughput:payload.throughput.map(item=>({...item,ai:0,human:0}))});
             await board.getByRole('button',{name:'刷新',exact:true}).click();await board.getByRole('img',{name:'答案覆盖率 0%'}).waitFor();expect(await board.innerText()).not.toMatch(/NaN|Infinity/);expect(await board.locator('.home-attention-total').evaluate(n=>n.classList.contains('feedback-tone-success'))).toBe(true);expect(await board.locator('.reason-bars b').getAttribute('style')).toContain('width: 0%');
@@ -1838,6 +1861,14 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
             await pupil.locator('.answer-card').getByText('B. 4', { exact: true }).waitFor({ timeout: 8000 });
             await pupil.locator('.answer-card').getByText('AI 已核验', { exact: true }).waitFor();
             await expect.poll(() => dialog.getByRole('button', { name: '开始 AI 答题', exact: true }).isEnabled()).toBe(true);
+            await nav.locator('section').first().getByRole('button', { name: /第1题$/ }).click();
+            await nav.waitFor({ state: 'hidden' });
+            await modes.getByRole('tab', { name: '发消息', exact: true }).click();
+            const field = composer.getByLabel('消息内容', { exact: true });
+            await field.waitFor();
+            expect((await field.boundingBox())?.y).toBeLessThan((await leftQuestion.boundingBox())?.y ?? 0);
+            await composer.getByRole('button', { name: '取消', exact: true }).click();
+            await dialog.getByRole('button', { name: '题目导航', exact: true }).click();
             await staff.setViewportSize({ width: 1440, height: 1000 }); await staff.emulateMedia({ colorScheme: 'light' });
             await nav.locator('section').first().getByRole('button', { name: /第2题$/ }).click();
             await dialog.getByRole('heading', { name: '第2题', exact: true }).waitFor();
@@ -1973,6 +2004,7 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
             const input = page.locator('input[type=file]'), fixture = (name: string) => join(process.cwd(), 'tests/fixtures/images', name);
             for (const kind of ['initial', 'supplement', 'retake'] as const) {
 
+                await revealPhotoActions(page);
                 await page.getByRole('button', { name: kind === 'supplement' ? '补图' : '从相册选择', exact: true }).waitFor();
                 const chooser = page.waitForEvent('filechooser', { timeout: 5000 }); await page.getByRole('button', { name: kind === 'supplement' ? '补图' : '从相册选择', exact: true }).click();
                 await (await chooser).setFiles(kind === 'supplement' ? [fixture('rotated.heic'), fixture('primary-second.heic')] : fixture(kind === 'initial' ? '48mp.heic' : '24mp.heic'));
@@ -2015,6 +2047,13 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
             const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
             await page.route('http://127.0.0.1:3199/**', route => { const path = new URL(route.request().url()).pathname; return route.fulfill({contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html',body:path==='/harness.js'?bundle.js:path==='/harness.css'?bundle.css:bundle.html}); });
             await page.goto('http://127.0.0.1:3199/');
+            // Simulate opening the menu before the dialog finishes entering.
+            await page.getByRole('dialog').evaluate(dialog => {
+                for (const animation of dialog.getAnimations()) {
+                    animation.pause();
+                    animation.currentTime = 30;
+                }
+            });
             await page.getByRole('combobox',{name:'学生',exact:true}).click();
             const option = page.getByRole('option',{name:'合成同学40',exact:true});await option.waitFor();
             const screens = join(process.cwd(), '.runtime/deep-review/screens');await mkdir(screens,{recursive:true});
@@ -2194,6 +2233,17 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
             await adminNavigate(page,'用户管理');const users=page.getByRole('region',{name:'用户列表',exact:true});await users.getByRole('navigation',{name:'用户列表分页'}).waitFor();
             const search=users.getByRole('searchbox',{name:'搜索姓名或用户名'});await search.fill('分页学生');await search.press('Enter');await expect.poll(()=>users.locator('tbody tr').count()).toBe(20);
             const pager=users.getByRole('navigation',{name:'用户列表分页'});await pager.getByRole('button',{name:'下一页',exact:true}).click();await expect.poll(()=>pager.getByRole('spinbutton',{name:'页码'}).inputValue()).toBe('2');
+            await adminNavigate(page,'考试安排');
+            await page.getByRole('tab',{name:'考试模板',exact:true}).waitFor();
+            await page.goBack();
+            await expect.poll(()=>pager.getByRole('spinbutton',{name:'页码'}).inputValue()).toBe('2');
+            expect(await search.inputValue()).toBe('分页学生');
+            expect(new URL(page.url()).hash).toBe('#users');
+            expect(new URL(page.url()).search).toBe('');
+            await page.reload();
+            await search.waitFor();
+            expect(await search.inputValue()).toBe('');
+            expect(await pager.getByRole('spinbutton',{name:'页码'}).inputValue()).toBe('1');
             await search.fill('分页学生 620');await search.press('Enter');await users.getByText('paging_user_620',{exact:true}).waitFor();expect(await pager.getByRole('spinbutton',{name:'页码'}).inputValue()).toBe('1');
             await page.setViewportSize({width:390,height:844});const screens=join(process.cwd(),'.runtime/pagination/screens');await mkdir(screens,{recursive:true});await page.screenshot({path:join(screens,'users-search-'+engine+'.png'),fullPage:true,animations:'disabled'});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
             await page.setViewportSize({width:1440,height:1000});await adminNavigate(page,'考试安排');await page.getByRole('button',{name:'新建场次',exact:true}).click();const dialog=page.getByRole('dialog');
@@ -2636,6 +2686,11 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
         }finally{await browser.close();}
     },20000);
     it('boundary: dashboard issue drilldown must retain the selected sitting',async()=>{
+        // The queue excludes ended attempts. Seed an active incident in the selected sitting.
+        const selected = await queuedReviewSlot('audit_selected_sitting');
+        const job = await claimJob(pool());
+        if (job?.id !== selected.run.runId) throw new Error('WRONG_JOB');
+        await finishJob(pool(), job, null, 'SYNTHETIC_FAILURE');
         const second=await createSitting(pool(),admin,{templateId,title:'审查第二场次',opensAt:new Date(Date.now()-60000).toISOString(),closesAt:new Date(Date.now()+3600000).toISOString()}),child=await createUser(pool(),admin,{username:'audit_scene_child',displayName:'另一场学生',password:'synthetic-password-123',roles:['student']},password);
         const assignment=await createAssignment(pool(),admin,{sittingId:second.id,studentId:child.id}),attempt=(await startAttempt(pool(),child,assignment.id)).id,slot=(await snapshot(pool(),child,attempt)).slots[0];if(!slot)throw new Error('NO_SCENE_SLOT');
         const run=await submit(pool(),child,slot.id,{requestId:randomUUID(),expectedRevision:0,kind:'initial',assetIds:[await asset(slot.id,child)]});
@@ -2645,7 +2700,10 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
         const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome'});let queueUrl='';
         try{const page=await browser.newPage({viewport:{width:1440,height:1000}});await page.route('http://127.0.0.1:3199/**',async route=>{const u=new URL(route.request().url());if(u.pathname.startsWith('/api/v2/')){if(u.pathname==='/api/v2/admin/issues')queueUrl=u.href;const response=await json(u.pathname.slice('/api/v2'.length)+u.search,cookie);return route.fulfill({status:response.status,contentType:'application/json',body:await response.text()});}return route.fulfill({contentType:u.pathname.endsWith('.js')?'text/javascript':u.pathname.endsWith('.css')?'text/css':'text/html',body:u.pathname==='/harness.js'?bundle.js:u.pathname==='/harness.css'?bundle.css:bundle.html});});
         await page.goto('http://127.0.0.1:3199/');await page.getByRole('combobox',{name:'具体考试',exact:true}).click();await page.getByRole('searchbox',{name:'搜索具体考试',exact:true}).fill('合成考试');await page.getByRole('searchbox',{name:'搜索具体考试',exact:true}).press('Enter');await page.getByRole('option',{name:'合成考试',exact:true}).click();
-        await page.getByRole('button',{name:'查看待处理题',exact:true}).click();await page.getByRole('region',{name:'待处理题队列'}).locator('.issue-row').first().waitFor();expect(await page.getByRole('region',{name:'待处理题队列'}).getByText('另一场学生',{exact:true}).count()).toBe(0);await page.screenshot({path:join(process.cwd(),'.runtime/audit-fixes/screens','issue-drilldown-lost-sitting.png'),fullPage:true,animations:'disabled'});
+        await page.getByRole('button',{name:'查看待处理题',exact:true}).click();
+        const queue = page.getByRole('region', { name: '待处理题队列' });
+        await queue.locator('.issue-row').getByText(selected.child.displayName, { exact: true }).waitFor();
+        expect(await queue.getByText('另一场学生',{exact:true}).count()).toBe(0);await page.screenshot({path:join(process.cwd(),'.runtime/audit-fixes/screens','issue-drilldown-lost-sitting.png'),fullPage:true,animations:'disabled'});
         console.log('AUDIT_DRILLDOWN',JSON.stringify({selectedSitting:sittingId,queueQuery:new URL(queueUrl).search,unrelatedStudentVisible:await page.getByText('另一场学生',{exact:true}).count()>0}));expect(new URL(queueUrl).searchParams.get('sittingId')).toBe(sittingId);
         const {ExamIssueQueueSchema}=await import('@solveflow/contracts/managed-exam');
         const secondQueue=ExamIssueQueueSchema.parse(await(await json('/admin/issues?sittingId='+second.id,cookie)).json());expect(secondQueue.total).toBe(1);expect(secondQueue.items[0]?.studentId).toBe(child.id);
@@ -2809,6 +2867,7 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
             await resolved.locator('.alert-links button').click(); await page.getByRole('dialog', { name: '第2题', exact: true }).waitFor(); await expect.poll(() => reads).toBe(2);
             expect(current.resolutions).toHaveLength(0);
             await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click();
+            await revealPhotoActions(page);
             const cancelledPicker = page.waitForEvent('filechooser'); await page.getByRole('button', { name: '重拍本题', exact: true }).click(); await cancelledPicker;
             const previous = notices[0]; if (!previous) throw new Error('MISSING_NOTICE');
             current.resolutions = [{ ...previous, id: randomUUID() }];
@@ -2886,7 +2945,7 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
                 }
                 res.setHeader('content-type',path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html');res.end(path==='/harness.js'?bundle.js:path==='/harness.css'?bundle.css:bundle.html);
             })().catch(error=>{serverErrors.push(String(error));res.statusCode=500;res.end();});});server.listen(0,'127.0.0.1');await new Promise<void>(resolve=>server?.once('listening',resolve));const address=server.address();if(!address||typeof address==='string')throw new Error('RECOVERY_SERVER_MISSING');
-            await page.goto('http://127.0.0.1:'+address.port+'/');await page.getByRole('button',{name:'补图',exact:true}).click();await page.locator('input[type=file]').setInputFiles([{name:'first.png',mimeType:'image/png',buffer:image},{name:'second.png',mimeType:'image/png',buffer:image}]);
+            await page.goto('http://127.0.0.1:'+address.port+'/');await revealPhotoActions(page);await page.getByRole('button',{name:'补图',exact:true}).click();await page.locator('input[type=file]').setInputFiles([{name:'first.png',mimeType:'image/png',buffer:image},{name:'second.png',mimeType:'image/png',buffer:image}]);
             const dialog=page.getByRole('dialog',{name:'第1题 · 补图',exact:true});await dialog.getByRole('button',{name:'保存并解答',exact:true}).click();
             if(fault!=='receipt'&&fault!=='native-reset'){
                 const retry=dialog.getByRole('button',{name:'同步并重试',exact:true});await retry.waitFor();expect(await dialog.getByRole('button',{name:'移除第2张',exact:true}).isDisabled()).toBe(true);expect(requests).toHaveLength(1);
@@ -3275,6 +3334,26 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
                 await rerun.click();await expect.poll(()=>requests.length).toBe(3);expect(requests[2]?.requestId).not.toBe(requests[1]?.requestId);expect(requests[2]?.expectedRunId).toBe(completedRun);expect(f.errors).toEqual([]);
             }finally{release();await f.browser.close();}
         });
+        it(`console: mobile refinement: keeps a short answer above photo changes in ${engine}`, async () => {
+            const f = await studentFlowFixture(engine), first = f.current.slots[0];
+            if (!first) throw new Error('MISSING_MOBILE_SLOT');
+            flowAnswer(first, 'B', 'B. 3');
+            first.images = [{ id: randomUUID(), role: 'primary' }];
+            try {
+                await f.page.setViewportSize({ width: 375, height: 667 });
+                await f.page.goto('http://127.0.0.1:3199/');
+                const summary = f.page.locator('.current-answer .answer-options');
+                await summary.waitFor();
+                expect(await summary.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight)).toBe(true);
+                const tools = f.page.getByRole('button', { name: '修改题图', exact: true });
+                expect(await tools.getAttribute('aria-expanded')).toBe('false');
+                await tools.click();
+                await f.page.getByRole('button', {name:'重拍本题',exact:true}).waitFor();
+                await tools.click();
+                expect(await f.page.getByRole('button',{name:'下一题',exact:true}).isEnabled()).toBe(true);
+                expect(f.errors).toEqual([]);
+            } finally { await f.browser.close(); }
+        });
         it(`console: mobile refinement: compact controls and overview reflect current tasks in ${engine}`, async () => {
             const f = await studentFlowFixture(engine), [first, second, third] = f.current.slots;
             if (!first || !second || !third) throw new Error('MISSING_REFINEMENT_SLOTS');
@@ -3328,6 +3407,56 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
     }
 
     for (const engine of ['chrome', 'webkit'] as const) {
+        it(`console: answer choice preview: renders a bare fraction in the selected choice and question in ${engine}`, async () => {
+            const f = await studentFlowFixture(engine), [first, second] = f.current.slots;
+            if (!first || !second) throw new Error('MISSING_FRACTION_SLOT');
+            const formula = String.raw`\frac{2x+1}{x-1}`;
+            flowAnswer(first, 'D', String.raw`原式化简为 $\frac{2x+1}{x-1}$，其中 $x\ne 1$。`);
+            flowAnswer(second, '', formula);
+            f.control.detail = async slot => ({ status: 200, body: {
+                slot, problem: slot.id === second.id ? { subject: 'math', text: '填写最简结果。', uncertainties: [] } : { subject: 'math', text: '化简下列分式。', uncertainties: [], options: [
+                    { label: 'A', text: String.raw`\sqrt{1+\frac{x}{2}}` },
+                    { label: 'B', text: String.raw`\frac{${'x+1+'.repeat(24)}x}{2}` },
+                    { label: 'D', text: formula },
+                ] }, outcome: null, humanReviews: [], revisions: [],
+            } });
+            try {
+                await f.page.goto('http://127.0.0.1:3199/');
+                const answer = f.page.locator('.current-answer'), choice = answer.locator('.answer-choice-text');
+                await answer.locator('.answer-summary > p .mfrac').waitFor();
+                await choice.waitFor();
+                const screens = join(process.cwd(), '.runtime/exam-choice-math');
+                await mkdir(screens, { recursive: true });
+                for (const [width, theme] of [[440, 'dark'], [320, 'light'], [1280, 'dark']] as const) {
+                    await f.page.setViewportSize({ width, height: 900 });
+                    await f.page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
+                    await f.page.evaluate(() => document.fonts.ready.then(() => undefined));
+                    await answer.screenshot({ path: join(screens, `${engine}-${width}-${theme}.png`), animations: 'disabled' });
+                    expect(await choice.locator('.mfrac').count()).toBe(1);
+                    expect(await choice.locator('annotation').textContent()).toBe(formula);
+                    expect(await choice.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+                }
+                await answer.locator('summary').filter({hasText: '题目详情'}).click();
+                await answer.locator('.option.selected .mfrac').waitFor();
+                expect(await answer.locator('.option .sqrt').count()).toBeGreaterThan(0);
+                expect(await answer.locator('.katex-error').count()).toBe(0);
+                await f.page.setViewportSize({ width: 320, height: 760 });
+                const wide = answer.locator('.option').nth(1).locator('p');
+                expect(await wide.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).overflowX === 'auto')).toBe(true);
+                expect(await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+                expect(f.writes).toEqual([]);
+                await f.page.getByRole('button', { name: '总览', exact: true }).click();
+                const overview = f.page.getByRole('region', { name: '本节答案总览' });
+                const next = overview.getByRole('button', { name: '第2题', exact: true });
+                await next.locator('.mfrac').waitFor();
+                await next.click();
+                await answer.locator('.answer-fill .mfrac').waitFor();
+                expect(await answer.locator('.mfrac').count()).toBe(1);
+                expect(f.errors).toEqual([]);
+                expect(f.writes.filter(path => !path.endsWith('/navigation'))).toEqual([]);
+            } finally { await f.browser.close(); }
+        });
+
         it(`console: answer choice preview: shows matching content, truncates and reuses the current detail in ${engine}`, async () => {
             const f = await studentFlowFixture(engine), [first, second] = f.current.slots;
             if (!first || !second) throw new Error('MISSING_CHOICE_PREVIEW_SLOTS');

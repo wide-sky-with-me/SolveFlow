@@ -1,7 +1,7 @@
 import { newRequestId } from './request-id.js';
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { browserImage, IMAGE_INPUT_ACCEPT } from '@solveflow/image-input';
-import { MAX_SOURCE_IMAGE_BYTES } from '@solveflow/image-input/formats';
+import { MAX_SOURCE_IMAGE_BYTES, MAX_UPLOAD_IMAGE_PIXELS } from '@solveflow/image-input/formats';
 import { ExamPracticeSnapshotSchema, type ExamPracticeSnapshot } from '@solveflow/contracts/exam-practice';
 import { EXAM_LABELS, ExamTypeSchema, type ExamType } from '@solveflow/contracts/exam';
 import { Icon } from '@solveflow/web-ui/icons';
@@ -62,7 +62,7 @@ export function StudentPractice() {
     const id = newRequestId();
     setBusy(true); setError(''); setPreview(false);
     try {
-      const source = await browserImage(file, { maxBytes: MAX_SOURCE_IMAGE_BYTES, maxPixels: 20_000_000, signal: controller.signal });
+      const source = await browserImage(file, { maxBytes: MAX_SOURCE_IMAGE_BYTES, maxPixels: MAX_UPLOAD_IMAGE_PIXELS, signal: controller.signal });
       if (!mounted.current || controller.signal.aborted || generation.current !== token) return;
       // Keep the previous result until a replacement image has been validated.
       setState(null); current.current = id;

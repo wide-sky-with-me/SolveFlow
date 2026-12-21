@@ -19,7 +19,7 @@ export function SittingEditor({initialTemplate='',onClose,onSaved}:{initialTempl
         }catch(error){if(!controller.signal.aborted)setError(error instanceof Error?error.message:'保存失败，请重试。');}
         finally{if(!controller.signal.aborted)setBusy(false);}
     }
-    return <Dialog title="新建考试场次" onClose={()=>{if(!busy)onClose();}}><form onSubmit={event=>void submit(event)}>
+    return <Dialog title="新建考试场次" closeDisabled={busy} onClose={onClose}><form onSubmit={event=>void submit(event)}>
       <label>场次名称<input name="title" required maxLength={120} disabled={busy}/></label>
       <RemoteSelect label="考试模板" name="templateId" schema={ExamTemplatePageSchema} endpoint="/admin/templates/page" value={templateId} onChange={setTemplateId} required disabled={busy}/>
       <Select label="考试时间" value={timeMode} onChange={setTimeMode} disabled={busy} options={[{value:'limited',label:'限定时间'},{value:'unlimited',label:'不限时间'}]}/>

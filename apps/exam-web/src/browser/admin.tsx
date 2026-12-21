@@ -1,3 +1,4 @@
+import { ConsoleViews, newViews, useConsoleRoute } from './console-view.js';
 import { Select } from '@solveflow/web-ui/select';
 import { Monitor } from './monitor.js';
 import { IssueQueue } from './issue-queue.js';
@@ -17,7 +18,8 @@ import { ModelServicesSettings } from './model-services-settings.js';
 import { RolePermissions } from './role-permissions.js';
 const roleLabels = { student: '学生', support: '老师 / 技术支持', manager: '场次管理员', admin: '系统管理员' };
 export function Admin({ user, collapsed=false, mobileNav=false, onNavClose=()=>{} }:{user:ExamUser;collapsed?:boolean;mobileNav?:boolean;onNavClose?:()=>void}) {
-    const [page,setPage]=useState('overview'),[issueFilter,setIssueFilter]=useState(''),[issueScene,setIssueScene]=useState(''),[error,setError]=useState(''),[version,setVersion]=useState(0),[tab,setTab]=useState('sittings'),[trackingScene,setTrackingScene]=useState('');
+    const [views] = useState(newViews);
+    const [issueFilter,setIssueFilter]=useState(''),[issueScene,setIssueScene]=useState(''),[error,setError]=useState(''),[version,setVersion]=useState(0),[trackingScene,setTrackingScene]=useState('');
     const [dialog,setDialog]=useState<'user'|'sitting'|'template'|'catalog'|null>(null),[editing,setEditing]=useState<ExamUser|null>(null),[busy,setBusy]=useState(false),[watch,setWatch]=useState<string|null>(null),[watchSlot,setWatchSlot]=useState<string|undefined>(undefined);
     const [templateChoice,setTemplateChoice]=useState(''),[allocationSitting,setAllocationSitting]=useState<string|null>(null);
     const [attentionSpace,setAttentionSpace]=useState(0);
@@ -25,6 +27,7 @@ export function Admin({ user, collapsed=false, mobileNav=false, onNavClose=()=>{
     function refresh(){setVersion(value=>value+1);}
     function watchStudent(id:string){setWatchSlot(undefined);setWatch(id);}
     const nav=[['overview','看板首页'],['tracking','实时跟踪'],['issues','待处理题'],...(manager?[['users','用户管理'],['sittings','考试安排']]:[]),...(user.roles.includes('admin')?[['models','服务配置'],['roles','角色权限']]:[])];
+    const {page, setPage, tab, setTab} = useConsoleRoute(nav.map(([id]) => id ?? 'overview'));
     async function submitForm(event:FormEvent<HTMLFormElement>){
         event.preventDefault();if(busy)return;const form=new FormData(event.currentTarget),value=(key:string)=>String(form.get(key)??'');setBusy(true);setError('');
         try{
@@ -41,10 +44,10 @@ export function Admin({ user, collapsed=false, mobileNav=false, onNavClose=()=>{
         }catch(error){setError(error instanceof Error?error.message:'操作失败。');}finally{setBusy(false);}
     }
     const navigation=<nav aria-label="管理导航">{nav.map(([id,title])=><button key={id} aria-label={title} title={collapsed?title:undefined} aria-current={page===id?'page':undefined} className={page===id?'selected':''} onClick={()=>{setPage(id??'overview');if(id==='issues'){setIssueFilter('');setIssueScene('');}if(id==='tracking')setTrackingScene('');setError('');onNavClose();}}><Icon name={id==='overview'?'grid':id==='issues'?'alert':id==='tracking'?'history':id==='users'?'users':id==='models'?'pulse':'book'}/><span className="nav-label">{title}</span></button>)}</nav>;
-    return <div className={'admin-shell'+(collapsed?' sidebar-collapsed':'')}><aside className="sidebar">{navigation}</aside>{mobileNav&&<Dialog title="导航" className="navigation-drawer" onClose={onNavClose}>{navigation}</Dialog>}<main className="admin-content" style={attentionSpace?{paddingBottom:attentionSpace}:undefined} aria-label={nav.find(item=>item[0]===page)?.[1]}>
+    return <ConsoleViews.Provider value={views}><div className={'admin-shell'+(collapsed?' sidebar-collapsed':'')}><aside className="sidebar">{navigation}</aside>{mobileNav&&<Dialog title="导航" className="navigation-drawer" onClose={onNavClose}>{navigation}</Dialog>}<main className="admin-content" style={attentionSpace?{paddingBottom:attentionSpace}:undefined} aria-label={nav.find(item=>item[0]===page)?.[1]}>
     <ErrorText error={dialog?'':error}/>
     <div className="workspace-view" key={page}>
-    {page==='overview'&&<Dashboard onWatch={watchStudent} onIssues={(reason,sitting)=>{setIssueFilter(reason??'');setIssueScene(sitting??'');setPage('issues');}} onViewAll={sitting=>{setTrackingScene(sitting);setPage('tracking');}}/>}
+    {page==='overview'&&<Dashboard onWatch={watchStudent} onIssues={(reason,sitting)=>{views.issues={};setIssueFilter(reason??'');setIssueScene(sitting??'');setPage('issues');}} onViewAll={sitting=>{views.tracking={};setTrackingScene(sitting);setPage('tracking');}}/>}
     {page==='tracking'&&<TrackingList key={trackingScene} initialScene={trackingScene} onWatch={watchStudent}/>}
     {page==='models'&&user.roles.includes('admin')&&<ModelServicesSettings/>}
     {page==='issues'&&<IssueQueue key={JSON.stringify([issueFilter,issueScene])} initialReason={issueFilter} initialSitting={issueScene} onOpen={item=>{setWatchSlot(item.slotId);setWatch(item.attemptId);}}/>}
@@ -54,16 +57,11 @@ export function Admin({ user, collapsed=false, mobileNav=false, onNavClose=()=>{
     </div>
     {dialog==='catalog'&&<CatalogPicker onClose={()=>{setDialog(null);void refresh();}}/>}
     {allocationSitting&&<SittingAllocations key={allocationSitting} id={allocationSitting} onClose={()=>setAllocationSitting(null)} onSaved={refresh}/>}
-    {dialog && dialog !== 'catalog' && dialog !== 'sitting' && <Dialog title={dialog === 'user' ? (editing ? '编辑用户' : '新建用户') : '新增考试模板'} notice={error ? <ErrorText error={error}/> : null} onClose={() => {
-                if (!busy) {
-                    setDialog(null);
-                    setEditing(null);
-                }
-            }}><form onSubmit={e => void submitForm(e)}>
+    {dialog && dialog !== 'catalog' && dialog !== 'sitting' && <Dialog title={dialog === 'user' ? (editing ? '编辑用户' : '新建用户') : '新增考试模板'} closeDisabled={busy} notice={error ? <ErrorText error={error}/> : null} onClose={() => { setDialog(null); setEditing(null); }}><form onSubmit={e => void submitForm(e)}>
       {dialog === 'user' && <><label>姓名<input name="displayName" required maxLength={80} defaultValue={editing?.displayName ?? ''}/></label>{!editing && <label>用户名<input name="username" required pattern="[A-Za-z0-9_-]{3,64}" autoComplete="off"/></label>}<label>{editing ? '新密码（留空保留）' : '密码'}<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required={!editing}/></label>{user.roles.includes('admin') && <fieldset><legend>角色</legend>{Object.entries(roleLabels).map(([role, name]) => <label className="check-label" key={role}><input name="roles" type="checkbox" value={role} defaultChecked={editing ? editing.roles.some(r => r === role) : role === 'student'}/>{name}</label>)}</fieldset>}{editing && <Select label="状态" name="state" defaultValue={editing.state} options={[{ value: "active", label: "正常" }, { value: "disabled", label: "停用" }]}/>}</>}
       {dialog === 'template' && <><label>模板名称<input name="title" required maxLength={120}/></label><label>标识<input name="code" pattern="[a-z0-9-]+" required maxLength={40}/></label><Select label="考试" name="exam" options={ExamTypeSchema.options.map(exam => ({ value: exam, label: EXAM_LABELS[exam] }))}/><label>学科<input name="subject" defaultValue="general" maxLength={40}/></label><Select label="题型" name="responseKind" options={[{ value: "single-choice", label: "单选" }, { value: "multiple-choice", label: "多选" }, { value: "numeric", label: "填数" }, { value: "short-answer", label: "简答" }, { value: "multipart", label: "多小问" }, { value: "essay", label: "写作" }, { value: "drawing", label: "作图" }]}/><label>模块与题数<textarea name="modules" required rows={5} placeholder={'阅读写作一，27\n阅读写作二，27\n数学一，22\n数学二，22'}/></label></>}
       <div className="dialog-footer"><button type="button" disabled={busy} onClick={() => setDialog(null)}>取消</button><button className="primary" disabled={busy} type="submit">{busy ? '保存中…' : '保存'}</button></div>
     </form></Dialog>}
     {watch && <Monitor key={watch + ':' + (watchSlot ?? '')} id={watch} {...(watchSlot ? { initialSlotId: watchSlot } : {})} onClose={() => setWatch(null)}/>}
-  </main><TeacherAttention onSpaceChange={setAttentionSpace} hidden={!!watch||!!dialog||!!allocationSitting||mobileNav} onOpen={item=>{setWatchSlot(item.slotId);setWatch(item.attemptId);}} onViewAll={()=>{setIssueFilter('');setIssueScene('');setPage('issues');}}/></div>;
+  </main><TeacherAttention onSpaceChange={setAttentionSpace} hidden={!!watch||!!dialog||!!allocationSitting||mobileNav} onOpen={item=>{setWatchSlot(item.slotId);setWatch(item.attemptId);}} onViewAll={()=>{views.issues={};setIssueFilter('');setIssueScene('');setPage('issues');}}/></div></ConsoleViews.Provider>;
 }

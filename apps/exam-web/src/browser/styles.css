@@ -418,10 +418,16 @@ dialog::backdrop {
   width: 30px;
   min-height: 30px;
   border-radius: 50%;
-  background: #172338b3;
+  background: var(--scrim-dark);
   color: white;
   font-size: 20px;
   padding: 0;
+}
+
+.corner-delete::before {
+  content: '';
+  position: absolute;
+  inset: -7px;
 }
 
 .full-image {

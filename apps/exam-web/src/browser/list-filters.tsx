@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import type { ListMemory } from './console-view.js';
+import { useState, useEffect } from 'react';
 import { Icon } from '@solveflow/web-ui/icons';
 
 /** Keep the result query stable while the user combines conditions. */
-export function useStagedFilters(initial: Record<string, string>) {
+export function useStagedFilters(initial: Record<string, string>, memory?: ListMemory) {
     const [defaults] = useState(initial);
-    const [applied, setApplied] = useState(initial), [draft, setDraft] = useState(initial);
+    const [applied, setApplied] = useState(memory?.filters ?? initial), [draft, setDraft] = useState(applied);
+    useEffect(() => { if (memory) memory.filters = applied; }, [memory, applied]);
     const normalized: Record<string, string> = { ...draft, q: (draft.q ?? '').trim() };
     const keys = new Set([...Object.keys(applied), ...Object.keys(normalized)]);
     const pending = [...keys].filter(key => (applied[key] ?? '') !== (normalized[key] ?? '')).length;

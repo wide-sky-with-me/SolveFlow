@@ -514,3 +514,33 @@ dialog.dialog-wide {
   font-weight: 600;
   color: var(--ink);
 }
+
+@media (max-width:640px) {
+  .monitor-dialog .monitor-session { margin-top: 0; gap: 8px; }
+  .monitor-dialog .monitor-tools { gap: 4px; margin-bottom: 6px; }
+  .monitor-dialog .monitor-tools > button { padding-inline: 8px; font-size: 13px; }
+  .monitor-dialog .review-heading { margin-bottom: 8px; gap: 8px; }
+  .monitor-dialog .review-detail { padding-top: 10px; }
+  .monitor-dialog .review-layout { gap: 16px; }
+  .monitor-dialog .review-response { gap: 12px; }
+  .monitor-dialog .review-layout[data-mode="message"] .review-response { grid-row: 1; }
+  .monitor-dialog .review-layout[data-mode="message"] .review-panel:not([hidden]) { grid-row: 1; }
+  .monitor-dialog .review-current-answer { padding: 12px; }
+}
+
+.simulation-ledger-scroll {
+  margin-top: 8px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.simulation-ledger-scroll .simulation-ledger-table {
+  min-width: 570px;
+  overflow-wrap: anywhere;
+}
+
+.simulation-basis {
+  margin: 0;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}

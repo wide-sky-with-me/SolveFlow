@@ -68,6 +68,17 @@ describe('generated source number compatibility', () => {
     }
     expect(normalizeGeneratedCandidate({ schemaVersion: 1, verdict: 'pass', sourceNumber: 63 })).toEqual({ schemaVersion: 1, verdict: 'pass', sourceNumber: 63 });
   });
+  it('retains valid difficulty and drops only malformed generated estimates', () => {
+    const difficulty = { knowledge: 3, solving: 5, confidence: 'high', factors: ['multi_step_reasoning'] };
+    const candidate = { ...answer(), difficulty };
+    expect(SolverCandidateSchema.parse(normalizeGeneratedCandidate(candidate))).toMatchObject({ difficulty });
+    for (const invalid of [null, 'hard', { ...difficulty, solving: 6 }, { ...difficulty, knowledge: 0 },
+      { ...difficulty, confidence: 'maybe' }, { ...difficulty, factors: ['unknown'] }, { ...difficulty, action: 'force' }]) {
+      const raw = { ...candidate, difficulty: invalid };
+      expect(SolverCandidateSchema.safeParse(raw).success).toBe(false);
+      expect(SolverCandidateSchema.parse(normalizeGeneratedCandidate(raw))).toEqual(SolverCandidateSchema.parse(answer()));
+    }
+  });
   it('normalizes optional numeric simulation hints cleanly and keeps BriefSolverCandidateSchema JSON-schema serializable', () => {
     const raw = {
       ...answer(),

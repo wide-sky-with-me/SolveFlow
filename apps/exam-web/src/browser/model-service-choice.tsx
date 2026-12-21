@@ -21,7 +21,7 @@ export function ModelServiceChoice({ onClose }: { onClose: () => void }) {
         finally{if(!controller.signal.aborted)setBusy(false);}
     }
     async function retry() {const controller=new AbortController();request.current?.abort();request.current=controller;setError('');try{await read(controller.signal);}catch(error){if(!controller.signal.aborted)setError(error instanceof Error?error.message:'读取失败。');}}
-    return <Dialog title="服务方案" className="model-service-choice" onClose={()=>{if(!busy)onClose();}}>
+    return <Dialog title="服务方案" className="model-service-choice" closeDisabled={busy} onClose={onClose}>
       {!data&&!error&&<p className="empty" role="status">正在读取服务方案…</p>}
       {data&&<><div className="service-choices" role="radiogroup" aria-label="服务方案">{data.services.map(service=><label key={service.code} className={'service-choice'+(selected===service.code?' selected':'')+(!service.available?' unavailable':'')}><input type="radio" name="model-service" value={service.code} checked={selected===service.code} disabled={busy||!service.available} onChange={()=>setSelected(service.code)}/><span className="service-choice-icon"><Icon name={service.code==='primary'?'pulse':'monitor'}/></span><span><strong>{service.name}</strong><small>{!service.available?'暂不可用':data.selected===service.code?'当前使用':'可切换'}</small></span><Icon name="check" className="service-choice-check"/></label>)}</div><p className="service-help">切换后用于新发起的答题，正在处理的题目继续使用原方案。</p></>}
       <ErrorText error={error}/>

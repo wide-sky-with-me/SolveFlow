@@ -7,7 +7,9 @@
   --muted: #607087;
   --line: #e3eaf3;
   --blue: #2867dd;
+  --blue-active: #2058c2;
   --accent-ink: #2867dd;
+  --scrim-dark: #172338b3;
   --secondary: #edf3ff;
   --field: #f8faff;
   --hero-end: #edf4ff;
@@ -25,7 +27,9 @@
   --muted: #607087;
   --line: #e3eaf3;
   --blue: #2867dd;
+  --blue-active: #2058c2;
   --accent-ink: #2867dd;
+  --scrim-dark: #172338b3;
   --secondary: #edf3ff;
   --field: #f8faff;
   --hero-end: #edf4ff;
@@ -48,8 +52,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 a { color: inherit; }
 .icon { display: block; width: 20px; height: 20px; flex: 0 0 auto; }
 
-:root[data-theme="dark"]{ color-scheme: dark; --canvas: #0e1520; --surface: #182232; --ink: #e6edf7; --muted: #a6b5ca; --line: #334156; --accent-ink: #8bb5ff; --secondary: #243955; --field: #111b2a; --hero-end: #172943; --art-orbit: #263b59; --art-back: #3c557b; --art-paper: #23334c; --art-line: #405573; --shadow: 0 8px 30px #00000008; }
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){ color-scheme: dark; --canvas: #0e1520; --surface: #182232; --ink: #e6edf7; --muted: #a6b5ca; --line: #334156; --accent-ink: #8bb5ff; --secondary: #243955; --field: #111b2a; --hero-end: #172943; --art-orbit: #263b59; --art-back: #3c557b; --art-paper: #23334c; --art-line: #405573; --shadow: 0 8px 30px #00000008; }}
+:root[data-theme="dark"]{ color-scheme: dark; --canvas: #0e1520; --surface: #182232; --ink: #e6edf7; --muted: #a6b5ca; --line: #334156; --blue-active: #1e4fb0; --accent-ink: #8bb5ff; --scrim-dark: #0b1322cc; --secondary: #243955; --field: #111b2a; --hero-end: #172943; --art-orbit: #263b59; --art-back: #3c557b; --art-paper: #23334c; --art-line: #405573; --shadow: 0 8px 30px #00000008; }
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){ color-scheme: dark; --canvas: #0e1520; --surface: #182232; --ink: #e6edf7; --muted: #a6b5ca; --line: #334156; --blue-active: #1e4fb0; --accent-ink: #8bb5ff; --scrim-dark: #0b1322cc; --secondary: #243955; --field: #111b2a; --hero-end: #172943; --art-orbit: #263b59; --art-back: #3c557b; --art-paper: #23334c; --art-line: #405573; --shadow: 0 8px 30px #00000008; }}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }

@@ -4,16 +4,16 @@ import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { assignmentAccessSql, audit, attemptAssignment, conflict, forbidden, hash, isAdmin, one, rows, scope, tx } from '@solveflow/db';
-import { EXAM_SOURCE_IMAGE_BYTES, EXAM_MODEL_IMAGE_BYTES, type ExamUser, type ExamMediaView } from '@solveflow/contracts/managed-exam';
+import { EXAM_SOURCE_IMAGE_BYTES, EXAM_SOURCE_IMAGE_PIXELS, EXAM_MODEL_IMAGE_BYTES, type ExamUser, type ExamMediaView } from '@solveflow/contracts/managed-exam';
 import type { NormalizedImage, SolverInput } from '@solveflow/contracts/agent';
 import type { ExamStorage } from './storage.js';
 export async function normalizeImages(raw: Uint8Array) {
     if (!raw.length || raw.length > EXAM_SOURCE_IMAGE_BYTES)
         throw conflict('请选择10MiB以内的题图。');
-    const metadata = await sharp(raw, { limitInputPixels: 20000000, failOn: 'warning' }).metadata();
+    const metadata = await sharp(raw, { limitInputPixels: EXAM_SOURCE_IMAGE_PIXELS, failOn: 'warning' }).metadata();
     if (!['jpeg', 'png', 'webp'].includes(metadata.format ?? ''))
         throw conflict('请选择JPEG、PNG或WebP图片。');
-    const source = await sharp(raw, { limitInputPixels: 20000000, failOn: 'warning' }).rotate().flatten({ background: '#fff' }).jpeg({ quality: 96 }).toBuffer({ resolveWithObject: true });
+    const source = await sharp(raw, { limitInputPixels: EXAM_SOURCE_IMAGE_PIXELS, failOn: 'warning' }).rotate().flatten({ background: '#fff' }).jpeg({ quality: 96 }).toBuffer({ resolveWithObject: true });
     const model = await sharp(source.data).resize({ width: 2048, height: 2048, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 92 }).toBuffer({ resolveWithObject: true });
     const thumbnail = await sharp(source.data).resize({ width: 320, height: 320, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer({ resolveWithObject: true });
     if (source.data.length > EXAM_SOURCE_IMAGE_BYTES || model.data.length > EXAM_MODEL_IMAGE_BYTES)
@@ -148,10 +148,10 @@ export async function readImage(pool: Pool, storage: ExamStorage, actor: ExamUse
 export const SOLVER_IMAGE_WIDTH = 1600;
 export const SOLVER_IMAGE_QUALITY = 85;
 export async function solverImage(bytes: Uint8Array) {
-    return sharp(bytes, { limitInputPixels: 20000000 }).resize({ width: SOLVER_IMAGE_WIDTH, height: SOLVER_IMAGE_WIDTH, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: SOLVER_IMAGE_QUALITY }).toBuffer();
+    return sharp(bytes, { limitInputPixels: EXAM_SOURCE_IMAGE_PIXELS }).resize({ width: SOLVER_IMAGE_WIDTH, height: SOLVER_IMAGE_WIDTH, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: SOLVER_IMAGE_QUALITY }).toBuffer();
 }
 export async function prepareActViews(input: SolverInput, signal: AbortSignal): Promise<NormalizedImage[]> {
-    const info = await sharp(input.image.bytes, { limitInputPixels: 20000000 }).metadata();
+    const info = await sharp(input.image.bytes, { limitInputPixels: EXAM_SOURCE_IMAGE_PIXELS }).metadata();
     if (!info.width || !info.height)
         return [];
     const width = Math.max(1, Math.floor(info.width * .65));

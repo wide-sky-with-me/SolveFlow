@@ -21,9 +21,11 @@
 
 ## 后果与限制
 
+新增[按难度分配](2026-12-18-difficulty-simulation.md)保留本页的查看权限和原答对照，并区分初始题位与实际生效题位。
+
 - 仅管理员、场次管理员及当前有效负责老师可见控分投影，撤权后即不可访问。
 - 历史已完成考试无需迁移，直接基于既有`answer_plan_items`、`answer_presentations`与`run_results`回显。
-- 填空与简答题自动控分仍维持在[未实装提案](../../proposed/exam-platform/2026-12-05-constructed-response-score-control.md)。
+- 后续[数值填空](2026-12-05-numeric-fill-score-control.md)已支持，简答题仍见[未实装提案](../../proposed/exam-platform/2026-12-05-constructed-response-score-control.md)。
 
 ## 验证
 

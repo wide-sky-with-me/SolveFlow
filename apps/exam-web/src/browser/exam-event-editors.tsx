@@ -54,8 +54,9 @@ export function EventEditor({ initial, template = '', onClose, onSaved }: {
 
     return <Dialog
         title={initial ? '编辑场次' : '新建场次'}
+        closeDisabled={busy}
         notice={error ? <ErrorText error={error}/> : null}
-        onClose={() => { if (!busy) onClose(); }}
+        onClose={onClose}
     >
         <form onSubmit={event => void save(event)}>
             <label>
@@ -152,8 +153,9 @@ export function ConcreteEditor({ parent, initial, onClose, onSaved }: {
 
     return <Dialog
         title={initial ? '编辑具体考试' : '新建具体考试'}
+        closeDisabled={busy}
         notice={error ? <ErrorText error={error}/> : null}
-        onClose={() => { if (!busy) onClose(); }}
+        onClose={onClose}
     >
         <form onSubmit={event => void save(event)}>
             <p className="muted">{parent.title} · {EXAM_LABELS[parent.exam]} · {parent.templateTitle}</p>

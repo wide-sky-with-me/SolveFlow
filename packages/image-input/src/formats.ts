@@ -14,6 +14,7 @@ export function hasHeifHeader(bytes: Uint8Array): boolean {
 // Decision: .agents/notes/implemented/rendering/2026-11-03-high-resolution-input.md
 export const MAX_SOURCE_IMAGE_BYTES = 32 * 1024 * 1024;
 export const MAX_SOURCE_IMAGE_PIXELS = 64_000_000;
+export const MAX_UPLOAD_IMAGE_PIXELS = 20_000_000;
 export const MAX_IMAGE_PREVIEW_EDGE = 4096;
 /** Source decoding may accept a camera original; crop/storage contracts still receive a bounded preview. */
 export function imagePreviewSize(width: number, height: number) {

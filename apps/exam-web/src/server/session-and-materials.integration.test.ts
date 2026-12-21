@@ -18,13 +18,16 @@ import {
     createUser,
     finishJob,
     migrate,
+    publishDraft,
     removePendingMaterial,
     slotDetail,
     snapshot,
     startAttempt,
+    studentRun,
     submit,
 } from '@solveflow/db';
-import { SolveOutcomeSchema } from '@solveflow/contracts/agent';
+import { SolveOutcomeSchema, type Difficulty } from '@solveflow/contracts/agent';
+import { buildCatalogTemplate } from '@solveflow/contracts/exam-catalog';
 import { ExamForceLogoutResultSchema, ExamSharedMaterialsResultSchema, type ExamUser } from '@solveflow/contracts/managed-exam';
 import { createExamService, hashPassword } from './service.js';
 import { LocalExamStorage } from './storage.js';
@@ -44,7 +47,7 @@ let storage: LocalExamStorage;
 let service: ReturnType<typeof createExamService>;
 let server: Server;
 
-function choiceOutcome(answer: string, selected: string, text = 'Synthetic choice question') {
+function choiceOutcome(answer: string, selected: string, text = 'Synthetic choice question', options: { subject?: string; difficulty?: Difficulty } = {}) {
     return SolveOutcomeSchema.parse({
         schemaVersion: 1,
         status: 'completed',
@@ -54,9 +57,10 @@ function choiceOutcome(answer: string, selected: string, text = 'Synthetic choic
         candidate: {
             schemaVersion: 1,
             kind: 'answer',
+            difficulty: options.difficulty,
             problem: {
                 text,
-                subject: 'math',
+                subject: options.subject ?? 'math',
                 response: { type: 'single-choice' },
                 options: [
                     { label: 'A', text: 'Option A' },
@@ -171,6 +175,74 @@ describe.skipIf(!url)('single-session, sliding expiry, staff simulation visibili
         service?.close();
         if (root) await rm(root, { recursive: true, force: true });
         await db?.close();
+    });
+
+    it('negotiates static variants without caching mutable entry points or private sessions', async () => {
+        const get = (path: string, encoding: string, method = 'GET') =>
+            fetch(origin + path, { method, headers: { 'accept-encoding': encoding } });
+        const html = await get('/', 'identity');
+        expect(html.headers.get('cache-control')).toBe('no-store');
+        const markup = await html.text();
+        expect(markup).toContain('role="status">正在连接…');
+        const entry = /src="(\/main-[A-Z0-9]+\.js)"/.exec(markup)?.[1];
+        if (!entry) throw new Error('MISSING_BROWSER_ENTRY');
+        const plain = await (await get(entry, 'identity')).text();
+        expect(plain.length).toBeGreaterThan(0);
+        for (const [accept, expected] of [['br,gzip', 'br'], ['br;q=0,gzip', 'gzip'], ['gzip;q=0.8,br;q=0.5', 'gzip']] as const) {
+            const response = await get(entry, accept);
+            expect(response.headers.get('content-encoding')).toBe(expected);
+            expect(response.headers.get('vary')).toContain('Accept-Encoding');
+            expect(response.headers.get('cache-control')).toContain('immutable');
+            expect(await response.text()).toBe(plain);
+        }
+        const head = await get(entry, 'br', 'HEAD');
+        expect(head.headers.get('content-encoding')).toBe('br');
+        expect(await head.text()).toBe('');
+        expect((await get(entry, 'br;q=0, gzip;q=0')).headers.has('content-encoding')).toBe(false);
+        expect((await get(entry + '.br', 'br')).status).toBe(404);
+        expect((await get('/appearance-boot.js', 'br')).headers.get('cache-control')).toBe('no-cache');
+        const session = await get('/api/v2/session', 'br');
+        expect(session.status).toBe(401);
+        expect(session.headers.get('cache-control')).toBe('no-store');
+        expect(session.headers.has('content-encoding')).toBe(false);
+    });
+
+    it('loads workspaces only after login and recovers a failed chunk without repeating login', async () => {
+        const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+        try {
+            const page = await browser.newPage({ viewport: { width: 320, height: 680 }, reducedMotion: 'reduce' });
+            const scripts: string[] = [];
+            let logins = 0;
+            page.on('request', request => {
+                const path = new URL(request.url()).pathname;
+                if (path.endsWith('.js')) scripts.push(path);
+                if (path === '/api/v2/auth/login') logins++;
+            });
+            await page.route('**/admin-*.js', route => route.abort(), { times: 1 });
+            await page.goto(origin);
+            const password = page.getByLabel('密码', { exact: true });
+            await browserExpect(password).toHaveAttribute('type', 'password');
+            expect(scripts.some(path => /^\/(admin|student-workspace|rich-text)-/.test(path))).toBe(false);
+            // Measure parsed bytes independently of the negotiated wire encoding.
+            const loginScripts = await page.evaluate(() => performance.getEntriesByType('resource')
+                .filter((item): item is PerformanceResourceTiming => item instanceof PerformanceResourceTiming && new URL(item.name).pathname.endsWith('.js'))
+                .reduce((total, item) => total + item.decodedBodySize, 0));
+            expect(loginScripts).toBeGreaterThan(0);
+            expect(loginScripts).toBeLessThan(500_000);
+            expect(await page.locator('.login-card').evaluate(node => getComputedStyle(node).animationName)).toBe('none');
+            expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+            await page.getByLabel('用户名').fill('admin');
+            await password.fill('synthetic-password-123');
+            await page.getByRole('button', { name: '显示密码' }).click();
+            await browserExpect(password).toHaveAttribute('type', 'text');
+            await page.getByRole('button', { name: '隐藏密码' }).click();
+            await browserExpect(password).toHaveAttribute('type', 'password');
+            await page.getByRole('button', { name: '登录', exact: true }).click();
+            await page.getByRole('button', { name: '重新加载', exact: true }).click();
+            await browserExpect(page.getByRole('button', { name: '展开导航' })).toBeVisible();
+            expect(logins).toBe(1);
+            expect(scripts.some(path => path.startsWith('/student-workspace-'))).toBe(false);
+        } finally { await browser.close(); }
     });
 
     it('enforces student single-session lock, 24h idle sliding renewal, staff force-logout and auth audit logs', async () => {
@@ -316,6 +388,138 @@ describe.skipIf(!url)('single-session, sliding expiry, staff simulation visibili
         }
     }, 35000);
 
+    it.each([
+        ['act-enhanced', 'english', 'reading'],
+        ['esat', 'math-1', 'physics'],
+        ['tmua', 'paper-1', 'paper-2'],
+        ['tara', 'critical-thinking', 'problem-solving'],
+        ['ap-calculus-ab-2027', 'mcq-a', 'mcq-b'],
+    ])('keeps difficulty selection and fallback independent across %s modules', async (code, first, second) => {
+        const catalog = buildCatalogTemplate({ code, esatSubjects: code === 'esat' ? ['physics'] : [] });
+        const template = await createTemplate(pool(), admin, catalog);
+        const sitting = await createSitting(pool(), admin, {
+            title: catalog.title, templateId: template.id, opensAt: new Date(Date.now() - 60000).toISOString(), closesAt: null,
+        });
+        const password = randomUUID();
+        const learner = await createUser(pool(), admin, {
+            username: 'modules_' + catalog.exam, displayName: '合成考生', password, roles: ['student'],
+        }, await hashPassword(password));
+        const assignment = await createAssignment(pool(), admin, {
+            sittingId: sitting.id, studentId: learner.id, supportIds: [], mode: 'practice_simulation',
+            wrongCounts: catalog.modules.map(m => m.code === first || m.code === second ? 1 : 0),
+        });
+        const attempt = await startAttempt(pool(), learner, assignment.id);
+        const before = await snapshot(pool(), admin, attempt.id);
+        function findSlot(moduleCode: string, planned: boolean) {
+            const moduleId = before.modules.find(m => m.code === moduleCode)?.id;
+            const slot = before.slots.find(s => s.moduleId === moduleId && s.planAction === (planned ? 'simulate_alternative' : 'original'));
+            if (!slot) throw new Error('MISSING_CATALOG_SLOT');
+            return slot;
+        }
+        async function answer(slotId: string, confidence?: Difficulty['confidence']) {
+            const asset = await upload(pool(), storage, learner, slotId, randomUUID(), imageA);
+            await submit(pool(), learner, slotId, { requestId: randomUUID(), expectedRevision: 0, kind: 'initial', assetIds: [asset.id] });
+            const job = await claimJob(pool());
+            if (!job || job.slotId !== slotId) throw new Error('EXPECTED_JOB_FOR_SLOT');
+            expect(job.simulationModule).toBe(confidence !== undefined);
+            const outcome = choiceOutcome('A', 'A', 'Synthetic module question', {
+                subject: job.module.subject,
+                ...(confidence ? { difficulty: { knowledge: 4, solving: 5, confidence } } : {}),
+            });
+            if (outcome.status !== 'completed') throw new Error('EXPECTED_CHOICE_ANSWER');
+            expect(await publishDraft(pool(), job, outcome.candidate)).toBe(confidence === undefined);
+            expect(await finishJob(pool(), job, outcome, null)).toBe(true);
+        }
+        const hard = findSlot(first, false), released = findSlot(first, true), fallback = findSlot(second, true);
+        await answer(hard.id, 'high');
+        await answer(released.id);
+        await answer(fallback.id, 'low');
+        const after = await snapshot(pool(), admin, attempt.id);
+        expect(after.slots.filter(s => s.presentation?.simulated).map(s => s.id)).toEqual([hard.id, fallback.id]);
+        expect(after.slots.find(s => s.id === hard.id)).toMatchObject({ initialPlanAction: 'original', simulationDecision: 'difficulty' });
+        expect(after.slots.find(s => s.id === released.id)).toMatchObject({ planAction: 'original', presentation: { answer: 'A', verified: true } });
+        expect(after.slots.find(s => s.id === fallback.id)).toMatchObject({ initialPlanAction: 'simulate_alternative', simulationDecision: 'fallback' });
+        for (const slot of [hard, fallback]) {
+            const detail = await slotDetail(pool(), learner, slot.id);
+            expect(detail.outcome).toBeNull();
+            expect(detail.slot.presentation).toMatchObject({ answer: expect.stringMatching(/^[BCD]$/), verified: false });
+            expect(JSON.stringify(detail)).not.toMatch(/difficulty|planAction|initialPlanAction|simulationDecision|originalSelectedOptions/);
+        }
+    });
+
+    it.each([[1, false], [2, false], [3, false], [3, true]] as const)(
+        'respects frozen simulation version %i for an easy choice and rerun (omitted type: %s)', async (version, omitType) => {
+        const password = randomUUID();
+        const learner = await createUser(pool(), admin, {
+            username: 'draft_policy_' + version + (omitType ? '_implicit' : ''), displayName: '顺延考生', password, roles: ['student'],
+        }, await hashPassword(password));
+        const template = await createTemplate(pool(), admin, buildCatalogTemplate({ code: 'tmua' }));
+        const sitting = await createSitting(pool(), admin, {
+            title: '顺延测试', templateId: template.id, opensAt: new Date(Date.now() - 60000).toISOString(), closesAt: null,
+        });
+        const assignment = await createAssignment(pool(), admin, {
+            sittingId: sitting.id, studentId: learner.id, supportIds: [], mode: 'practice_simulation', wrongCounts: [1, 0],
+        });
+        const attempt = await startAttempt(pool(), learner, assignment.id);
+        if (version < 3) await pool().query('UPDATE exam_app.answer_plans SET simulation_version=$2 WHERE attempt_id=$1', [attempt.id, version]);
+        const state = () => snapshot(pool(), admin, attempt.id);
+        const planned = (await state()).slots.find(s => s.planAction === 'simulate_alternative');
+        if (!planned) throw new Error('MISSING_PLANNED_SLOT');
+        const asset = await upload(pool(), storage, learner, planned.id, randomUUID(), imageA);
+        await submit(pool(), learner, planned.id, { requestId: randomUUID(), expectedRevision: 0, kind: 'initial', assetIds: [asset.id] });
+        const job = await claimJob(pool());
+        if (!job || job.slotId !== planned.id) throw new Error('MISSING_JOB');
+        expect(job.simulationVersion).toBe(version);
+        expect(job.noRankingChoice).toBe(false);
+        const difficulty: Difficulty = { knowledge: 1, solving: 1, confidence: 'high' };
+        const easy = choiceOutcome('A', 'A', 'Synthetic easy item', { difficulty });
+        if (easy.status !== 'completed') throw new Error('INVALID_TEST_ITEM');
+        if (omitType) delete easy.candidate.problem.response;
+        const published = await Promise.all([
+            publishDraft(pool(), job, easy.candidate),
+            publishDraft(pool(), job, easy.candidate),
+        ]);
+        const provisional = await state();
+        await finishJob(pool(), job, easy, null);
+        expect(published).toEqual([version >= 2, version >= 2]);
+        expect(provisional.slots.filter(s => s.planAction === 'simulate_alternative')).toHaveLength(1);
+        expect(provisional.slots.find(s => s.id === planned.id)?.draft?.answer).toBe(version >= 2 ? 'A' : undefined);
+        const moved = await state();
+        expect(moved.slots.find(s => s.id === planned.id)).toMatchObject({ simulationDecision: 'deferred', planAction: 'original' });
+        const target = moved.slots.find(s => s.planAction === 'simulate_alternative');
+        if (!target || target.moduleId !== planned.moduleId) throw new Error('TOKEN_LOST');
+        await studentRun(pool(), learner, planned.id, { requestId: randomUUID(), expectedRevision: 1, expectedRunId: job.id });
+        const retry = await claimJob(pool());
+        if (!retry || retry.slotId !== planned.id) throw new Error('MISSING_RETRY');
+        await finishJob(pool(), retry, choiceOutcome('A', 'A'), null);
+        if (version >= 2) {
+            expect(retry.priorDifficulty).toEqual(difficulty);
+            expect((await slotDetail(pool(), admin, planned.id)).slot.difficulty).toEqual(difficulty);
+            const replacement = await upload(pool(), storage, learner, planned.id, randomUUID(), imageC);
+            await submit(pool(), learner, planned.id, { requestId: randomUUID(), expectedRevision: 1, kind: 'retake', assetIds: [replacement.id] });
+            const retake = await claimJob(pool());
+            if (!retake || retake.slotId !== planned.id) throw new Error('MISSING_RETAKE');
+            expect(retake.priorDifficulty).toBeNull();
+            const uncertain = choiceOutcome('B', 'B', 'Unclear diagram', { difficulty: { ...difficulty, solving: 5 } });
+            if (uncertain.status !== 'completed') throw new Error('INVALID_TEST_ITEM');
+            uncertain.candidate.problem.uncertainties.push('Diagram partly obscured');
+            await finishJob(pool(), retake, uncertain, null);
+            expect((await slotDetail(pool(), admin, planned.id)).slot.difficulty).toEqual({
+                knowledge: 1, solving: 5, confidence: 'low',
+            });
+            expect(uncertain.candidate.difficulty?.confidence).toBe('high');
+        }
+        const next = await upload(pool(), storage, learner, target.id, randomUUID(), imageB);
+        await submit(pool(), learner, target.id, { requestId: randomUUID(), expectedRevision: 0, kind: 'initial', assetIds: [next.id] });
+        const last = await claimJob(pool());
+        if (!last || last.slotId !== target.id) throw new Error('MISSING_RECIPIENT');
+        const fallback = choiceOutcome('A', 'A');
+        if (fallback.status !== 'completed') throw new Error('INVALID_TEST_ITEM');
+        if (omitType) delete fallback.candidate.problem.response;
+        await finishJob(pool(), last, fallback, null);
+        expect((await state()).slots.filter(s => s.presentation?.simulated).map(s => s.id)).toEqual([target.id]);
+    });
+
     it('supports multi-photo initial capture, 1-to-many & many-to-many shared materials, pre-attach merge, GC protection and teacher assist', async () => {
         const before = await snapshot(pool(), student, attemptId);
         const unphotographed = before.slots.filter(s => s.revision === 0);
@@ -392,8 +596,235 @@ describe.skipIf(!url)('single-session, sliding expiry, staff simulation visibili
         // Student can read the teacher-uploaded pre-attached media asset via HTTP /api/v2/media/:id.
         const stLogin = await login(student.username);
         expect(stLogin.res.status).toBe(200);
-        const mediaRes = await service.app.request(origin + `/api/v2/media/${tImg1.id}?view=thumbnail`, { headers: { cookie: stLogin.cookie } });
-        expect(mediaRes.status).toBe(200);
-        await service.app.request(origin + '/api/v2/auth/logout', { method: 'POST', headers: { origin, cookie: stLogin.cookie } });
+        try {
+            const mediaRes = await service.app.request(origin + `/api/v2/media/${tImg1.id}?view=thumbnail`, { headers: { cookie: stLogin.cookie } });
+            expect(mediaRes.status).toBe(200);
+        } finally {
+            const logoutRes = await service.app.request(origin + '/api/v2/auth/logout', { method: 'POST', headers: { origin, cookie: stLogin.cookie } });
+            expect(logoutRes.status).toBe(200);
+        }
     });
+
+    it('keeps SharedMaterialsDialog open on file-picker cancel, drag-out backdrop, busy double-Escape, per-photo retry, and nested teacher monitor', async () => {
+        const browser = await chromium.launch({ executablePath: process.env.SOLVEFLOW_TEST_CHROME ?? '/usr/bin/google-chrome' });
+        const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        const page = await context.newPage();
+        const errors: string[] = [];
+        page.on('pageerror', e => errors.push(e.message));
+        try {
+            expect((await context.request.post(origin + '/api/v2/auth/login', { headers: { origin }, data: { username: student.username, password: 'synthetic-password-123' } })).status()).toBe(200);
+            await page.goto(origin);
+            await page.getByRole('button', { name: '共享材料', exact: true }).click();
+            const dialog = page.getByRole('dialog', { name: '共享材料（一图/多图补多题）', exact: true });
+            const dialogDom = page.locator('dialog.shared-materials-dialog');
+            await browserExpect(dialog).toBeVisible();
+
+            // 1. Cancelling the camera/file picker dispatches a bubbling `cancel` event on <input type="file"> in browsers.
+            const cameraChooserPromise = page.waitForEvent('filechooser');
+            await dialog.getByRole('button', { name: '拍照添加', exact: true }).click();
+            const cameraChooser = await cameraChooserPromise;
+            expect(cameraChooser.isMultiple()).toBe(false);
+            await dialog.locator('input[type="file"]').evaluate(el => {
+                el.dispatchEvent(new Event('cancel', { bubbles: true, cancelable: false }));
+            });
+            await browserExpect(dialog).toBeVisible();
+
+            // 2. Dragging pointer from inside the dialog to the backdrop must NOT close it.
+            const box = await dialog.boundingBox();
+            expect(box).not.toBeNull();
+            await page.mouse.move(box!.x + box!.width / 2, box!.y + 24);
+            await page.mouse.down();
+            await page.mouse.move(Math.max(4, box!.x - 20), Math.max(4, box!.y - 20));
+            await page.mouse.up();
+            await browserExpect(dialog).toBeVisible();
+
+            // 3. Select 2 photos via album, then cancel a second album picker -> dialog stays open with photos intact.
+            const albumAddPromise = page.waitForEvent('filechooser');
+            await dialog.getByRole('button', { name: '相册选择（可多选）', exact: true }).click();
+            const albumAdd = await albumAddPromise;
+            expect(albumAdd.isMultiple()).toBe(true);
+            await albumAdd.setFiles([
+                { name: 'material-1.jpg', mimeType: 'image/jpeg', buffer: imageA },
+                { name: 'material-2.jpg', mimeType: 'image/jpeg', buffer: imageB },
+            ]);
+            await browserExpect(dialog.locator('.shared-thumb')).toHaveCount(2);
+
+            const albumCancel = page.waitForEvent('filechooser');
+            await dialog.getByRole('button', { name: '相册选择（可多选）', exact: true }).click();
+            await albumCancel;
+            await dialog.locator('input[type="file"]').evaluate(el => {
+                el.dispatchEvent(new Event('cancel', { bubbles: true, cancelable: false }));
+            });
+            await browserExpect(dialog).toBeVisible();
+            await browserExpect(dialog.locator('.shared-thumb')).toHaveCount(2);
+
+            // 4. Per-photo mode: newly added photo starts unbound; unbinding all + switching back to group mode does NOT resurrect stale groupSlotIds.
+            await dialog.getByRole('button', { name: '逐图独立绑定', exact: true }).click();
+            const albumThird = page.waitForEvent('filechooser');
+            await dialog.getByRole('button', { name: '相册选择（可多选）', exact: true }).click();
+            await (await albumThird).setFiles({ name: 'material-3.jpg', mimeType: 'image/jpeg', buffer: imageC });
+            await browserExpect(dialog.locator('.shared-thumb')).toHaveCount(3);
+            await browserExpect(dialog.locator('.shared-thumb').nth(2)).toContainText('待选题');
+            await dialog.getByRole('button', { name: '移除第3张共享材料', exact: true }).click();
+            await browserExpect(dialog.locator('.shared-thumb')).toHaveCount(2);
+
+            // Clear both photos' bindings, switch back to group mode -> should remain 0 selected (no stale resurrection).
+            await dialog.getByRole('button', { name: '清空本模块', exact: true }).click();
+            await dialog.locator('.shared-thumb-select').nth(1).click();
+            await dialog.getByRole('button', { name: '清空本模块', exact: true }).click();
+            await dialog.getByRole('button', { name: /整组同绑/ }).click();
+            await browserExpect(dialog.locator('.shared-slot-btn.selected')).toHaveCount(0);
+
+            // 5. Switch back to per-photo mode, bind photo 1 -> slot 1, photo 2 -> slot 2.
+            // Intercept 2nd image upload once with delayed 503: test double-Escape during busy + retry keeps photo 2 binding intact!
+            await dialog.getByRole('button', { name: '逐图独立绑定', exact: true }).click();
+            await dialog.locator('.shared-thumb-select').nth(0).click();
+            await dialog.locator('.shared-slot-btn').nth(0).click();
+            await dialog.locator('.shared-thumb-select').nth(1).click();
+            await dialog.locator('.shared-slot-btn').nth(1).click();
+            await browserExpect(dialog.locator('.shared-thumb').nth(1)).toContainText('图 2 · 1题');
+
+            let uploadCalls = 0;
+            let releaseFailure: (() => void) | null = null;
+            const secondUploadStarted = new Promise<void>(resolve => {
+                void page.route('**/api/v2/attempts/*/materials/images', async route => {
+                    uploadCalls++;
+                    if (uploadCalls === 2) {
+                        resolve();
+                        await new Promise<void>(done => { releaseFailure = done; });
+                        await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: '临时服务繁忙' }) });
+                        return;
+                    }
+                    await route.continue();
+                });
+            });
+
+            await dialog.getByRole('button', { name: '保存共享材料', exact: true }).click();
+            await secondUploadStarted;
+            // While busy, progress label is shown, close button is disabled, and pressing Escape twice must NOT close the native dialog.
+            await browserExpect(dialog.locator('.shared-summary')).toContainText('上传第 2/2 张…');
+            await browserExpect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeDisabled();
+            await page.keyboard.press('Escape');
+            await page.keyboard.press('Escape');
+            await browserExpect(dialog).toBeVisible();
+            expect(await dialogDom.evaluate(el => (el as HTMLDialogElement).open)).toBe(true);
+
+            releaseFailure!();
+            await browserExpect(dialog).toContainText('临时服务繁忙');
+            // Unauthenticated shared-materials request must be rejected with 401 before checking solver availability.
+            expect((await service.app.request(origin + `/api/v2/attempts/${attemptId}/shared-materials`, {
+                method: 'POST',
+                headers: { origin, 'content-type': 'application/json' },
+                body: JSON.stringify({ requestId: randomUUID(), items: [] }),
+            })).status).toBe(401);
+
+            // Photo 2 must still be bound (not lost to '待选题'), and retrying saves cleanly without 400.
+            await browserExpect(dialog.locator('.shared-thumb').nth(1)).toContainText('图 2 · 1题');
+            await browserExpect(dialog.getByRole('button', { name: '保存共享材料', exact: true })).toBeEnabled();
+            await page.unroute('**/api/v2/attempts/*/materials/images');
+
+            // Ambiguous 503 on /shared-materials freezes bindings and replays the exact same requestId on '同步并重试'.
+            const seenRequestIds: string[] = [];
+            let sharedCalls = 0;
+            await page.route('**/api/v2/attempts/*/shared-materials', async route => {
+                sharedCalls++;
+                const body = JSON.parse(route.request().postData() ?? '{}') as { requestId?: string };
+                if (body.requestId) seenRequestIds.push(body.requestId);
+                if (sharedCalls === 1) {
+                    await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: '暂时不可用' }) });
+                    return;
+                }
+                await route.continue();
+            });
+            await dialog.getByRole('button', { name: '保存共享材料', exact: true }).click();
+            await browserExpect(dialog).toContainText('保存结果暂未确认');
+            await browserExpect(dialog.getByRole('button', { name: '同步并重试', exact: true })).toBeEnabled();
+            await browserExpect(dialog.getByRole('button', { name: '拍照添加', exact: true })).toBeDisabled();
+            await dialog.getByRole('button', { name: '同步并重试', exact: true }).click();
+            await browserExpect(dialogDom).toHaveCount(0);
+            await page.unroute('**/api/v2/attempts/*/shared-materials');
+            expect(seenRequestIds).toHaveLength(2);
+            expect(seenRequestIds[0]).toBe(seenRequestIds[1]);
+
+            // 6. Mobile viewport (390x844): verify no-zoom 16px/44px select, sticky footer, single scroll, horizontal thumbs, draft ImageViewer preview, and Escape unmount/reset.
+            await page.setViewportSize({ width: 390, height: 844 });
+            await page.getByRole('button', { name: '共享材料', exact: true }).click();
+            await browserExpect(dialog).toBeVisible();
+            const addBeforeEsc = page.waitForEvent('filechooser');
+            await dialog.getByRole('button', { name: '相册选择（可多选）', exact: true }).click();
+            await (await addBeforeEsc).setFiles({ name: 'temp.jpg', mimeType: 'image/jpeg', buffer: imageA });
+            await browserExpect(dialog.locator('.shared-thumb')).toHaveCount(1);
+
+            const mobileMetrics = await dialog.evaluate(el => {
+                const select = el.querySelector('.shared-range-bar select');
+                const thumbs = el.querySelector('.shared-thumbs');
+                const grid = el.querySelector('.shared-slot-grid');
+                const body = el.querySelector('.dialog-body');
+                const footer = el.querySelector('.dialog-foot');
+                const bodyRect = body?.getBoundingClientRect();
+                const footRect = footer?.getBoundingClientRect();
+                return {
+                    selectFontSize: select ? getComputedStyle(select).fontSize : '',
+                    selectHeight: select ? select.getBoundingClientRect().height : 0,
+                    thumbsWrap: thumbs ? getComputedStyle(thumbs).flexWrap : '',
+                    gridOverflowY: grid ? getComputedStyle(grid).overflowY : '',
+                    footerPinnedBelowBody: !!bodyRect && !!footRect && footRect.top >= bodyRect.bottom - 1,
+                };
+            });
+            expect(mobileMetrics.selectFontSize).toBe('16px');
+            expect(mobileMetrics.selectHeight).toBeGreaterThanOrEqual(44);
+            expect(mobileMetrics.thumbsWrap).toBe('nowrap');
+            expect(mobileMetrics.gridOverflowY).toBe('visible');
+            expect(mobileMetrics.footerPinnedBelowBody).toBe(true);
+
+            // Clicking a draft thumbnail in group mode opens local ImageViewer; Escape closes ONLY ImageViewer.
+            await dialog.getByRole('button', { name: '预览第1张共享材料', exact: true }).click();
+            const viewer = page.getByRole('dialog', { name: '题图', exact: true });
+            await browserExpect(viewer).toBeVisible();
+            await page.keyboard.press('Escape');
+            await browserExpect(page.locator('dialog.image-viewer')).toHaveCount(0);
+            await browserExpect(dialog).toBeVisible();
+
+            // Pressing Escape on SharedMaterialsDialog truly unmounts DOM and reopening resets draft.
+            await page.keyboard.press('Escape');
+            await browserExpect(dialogDom).toHaveCount(0);
+            await page.getByRole('button', { name: '共享材料', exact: true }).click();
+            await browserExpect(dialog).toBeVisible();
+            await browserExpect(dialog.locator('.shared-thumb')).toHaveCount(0);
+            await page.keyboard.press('Escape');
+            await browserExpect(dialogDom).toHaveCount(0);
+            await page.setViewportSize({ width: 1280, height: 900 });
+
+            const studentOut = await context.request.post(origin + '/api/v2/auth/logout', { headers: { origin } });
+            expect(studentOut.status()).toBe(200);
+
+            // 7. Teacher nested dialog (Monitor -> SharedMaterialsDialog): file cancel keeps BOTH dialogs open, Escape closes only inner dialog.
+            expect((await context.request.post(origin + '/api/v2/auth/login', { headers: { origin }, data: { username: teacher.username, password: 'synthetic-password-123' } })).status()).toBe(200);
+            await page.goto(origin);
+            await page.getByRole('navigation', { name: '管理导航' }).getByRole('button', { name: '实时跟踪', exact: true }).click();
+            await page.getByRole('article').filter({ hasText: student.displayName }).getByRole('button', { name: '查看', exact: true }).click();
+            const monitor = page.getByRole('dialog', { name: student.displayName, exact: true });
+            await browserExpect(monitor).toBeVisible();
+            await monitor.getByRole('button', { name: '共享材料', exact: true }).click();
+            await browserExpect(dialog).toBeVisible();
+
+            const teacherChooser = page.waitForEvent('filechooser');
+            await dialog.getByRole('button', { name: '拍照添加', exact: true }).click();
+            await teacherChooser;
+            await dialog.locator('input[type="file"]').evaluate(el => {
+                el.dispatchEvent(new Event('cancel', { bubbles: true, cancelable: false }));
+            });
+            await browserExpect(dialog).toBeVisible();
+            await browserExpect(monitor).toBeVisible();
+
+            await page.keyboard.press('Escape');
+            await browserExpect(dialogDom).toHaveCount(0);
+            await browserExpect(monitor).toBeVisible();
+            expect(errors).toEqual([]);
+        } finally {
+            await context.request.post(origin + '/api/v2/auth/logout', { headers: { origin } }).catch(() => {});
+            await context.close();
+            await browser.close();
+        }
+    }, 45000);
 });

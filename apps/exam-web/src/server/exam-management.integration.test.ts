@@ -246,13 +246,16 @@ describe.skipIf(!url)('exam event hierarchy and standalone teacher messages', ()
         await submit(pool(), child, target.id, { ...requestId(), expectedRevision: 0, kind: 'initial', assetIds: [asset.id] });
         const job = await claimJob(pool());
         if (!job || job.slotId !== target.id) throw new Error('NO_SIMULATED_JOB');
-        const candidate = AnswerCandidateSchema.parse({ schemaVersion: 1, kind: 'answer', problem: { text: 'What is 2 + 2?', subject: 'math', uncertainties: [], response: { type: 'single-choice' }, options: [{ label: 'A', text: '3' }, { label: 'B', text: '4' }, { label: 'C', text: '5' }] }, selectedOptions: ['B'], answer: 'B. 4', steps: [], knowledgePoints: [], citationIds: [], clarificationQuestions: [] });
+        // This checks the draft-to-publication transition. A single distractor fixes the expected display across plan seeds.
+        const candidate = AnswerCandidateSchema.parse({ schemaVersion: 1, kind: 'answer', problem: { text: 'What is 2 + 2?', subject: 'math', uncertainties: [], response: { type: 'single-choice' }, options: [{ label: 'A', text: '3' }, { label: 'B', text: '4' }] }, selectedOptions: ['B'], answer: 'B. 4', steps: [], knowledgePoints: [], citationIds: [], clarificationQuestions: [] });
         expect(await publishDraft(pool(), job, candidate)).toBe(false);
         expect((await snapshot(pool(), child, attempt.id)).slots.find(slot => slot.id === target.id)?.draft).toBeNull();
         const outcome = SolveOutcomeSchema.parse({ schemaVersion: 1, status: 'completed', verified: false, verification: null, warning: null, verificationStatus: 'not_requested', candidate });
         expect(await finishJob(pool(), job, outcome, null)).toBe(true);
         const after = await snapshot(pool(), child, attempt.id);
         expect(after.slots.find(slot => slot.id === target.id)?.presentation?.selectedOptions).toEqual(['A']);
+        const staff = await snapshot(pool(), manager, attempt.id);
+        expect(staff.slots.find(slot => slot.id === target.id)?.originalSelectedOptions).toEqual(['B']);
         expect(after.answerRevisions).toEqual([]);
         await endExamAttempt(pool(), child, attempt.id);
     });

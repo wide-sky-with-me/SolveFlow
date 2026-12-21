@@ -1,3 +1,4 @@
+import { useListMemory, useListScroll } from './console-view.js';
 import { useEffect, useRef, useState } from 'react';
 import { EXAM_LABELS, ExamTypeSchema } from '@solveflow/contracts/exam';
 import { ExamEventPageSchema, ExamConcretePageSchema, type ExamEvent, type ExamConcrete } from '@solveflow/contracts/exam-events';
@@ -19,7 +20,8 @@ export function ExamEvents({ onManage, createTemplate, onCreateClose, onSaved }:
     onCreateClose: () => void;
     onSaved: () => void;
 }) {
-    const list = useListQuery(), exams = useListQuery(), query = useStagedFilters({ q: '', exam: '' });
+    const memory = useListMemory('sittings');
+    const list = useListQuery(memory), exams = useListQuery(), query = useStagedFilters({ q: '', exam: '' }, memory);
     function applyFilters() { query.apply(); list.setPage(1); }
     function resetFilters() { query.reset(); list.setPage(1); }
     const [parent, setParent] = useState<ExamEvent | null>(null),
@@ -34,6 +36,7 @@ export function ExamEvents({ onManage, createTemplate, onCreateClose, onSaved }:
         pageSize: list.pageSize,
         ...query.applied,
     }));
+    useListScroll(memory, !!events.data);
     const children = usePageResource(ExamConcretePageSchema, parent ? pageUrl('/admin/exam-events/' + parent.id + '/exams/page', {
         page: exams.page,
         pageSize: exams.pageSize,
@@ -163,7 +166,8 @@ export function ExamEvents({ onManage, createTemplate, onCreateClose, onSaved }:
         {members && <EventMembers parent={members} onClose={() => setMembers(null)}/>}
         {removing && <Dialog
             title={removing.exam ? '删除具体考试？' : '删除场次？'}
-            onClose={() => { if (!busy) setRemoving(null); }}
+            closeDisabled={busy}
+            onClose={() => setRemoving(null)}
         >
             <p>删除“{removing.exam?.title ?? removing.event.title}”后不再显示；已产生的作答记录保留。{!removing.exam ? '下属具体考试会一并归档。' : ''}</p>
             <ErrorText error={error}/>

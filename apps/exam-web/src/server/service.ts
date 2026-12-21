@@ -5,6 +5,7 @@ import { getConnInfo } from '@hono/node-server/conninfo';
 import { getCookie, setCookie } from 'hono/cookie';
 import { hash as passwordHash, verify } from '@node-rs/argon2';
 import { readFile } from 'node:fs/promises';
+import { staticEncoding } from '../../../../scripts/static-encoding.mjs';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { Pool } from 'pg';
@@ -200,28 +201,34 @@ export function createExamService(options: ExamServiceOptions) {
     app.post('/api/v2/modules/:id/enter', async (c) => c.json(await enterModule(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
     app.get('/api/v2/slots/:id', async (c) => c.json(await slotDetail(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
     app.get('/api/v2/slots/:id/submissions/:requestId', async c => c.json(await submissionReceipt(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), z.uuid().parse(c.req.param('requestId')))));
-    app.post('/api/v2/slots/:id/submissions', async (c) => { if (options.canSolve && !options.canSolve())
-        throw new ExamError(503, 'SOLVING_UNAVAILABLE', '答题服务尚未配置，请联系管理员。'); return c.json(await submit(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202); });
-    app.post('/api/v2/slots/:id/images', async (c) => { const { user } = await auth(c); const id = z.uuid().parse(c.req.param('id')); const requestId = z.uuid().parse(c.req.header('x-request-id')); if (!c.req.header('content-type')?.startsWith('image/'))
-        throw new ExamError(415, 'IMAGE_TYPE', '请选择图片。'); if (imageJobs >= 4)
-        throw new ExamError(429, 'IMAGE_BUSY', '图片处理较多，请稍后重试。'); imageJobs++; try {
-        return c.json(await upload(pool, storage, user, id, requestId, await readBytes(c.req.raw, EXAM_SOURCE_IMAGE_BYTES), options.extraMediaAttemptId), 201);
+    async function runImageUpload<T>(c: Parameters<typeof auth>[0], work: (user: Awaited<ReturnType<typeof auth>>['user'], id: string, requestId: string, raw: Uint8Array) => Promise<T>) {
+        const { user } = await auth(c);
+        const id = z.uuid().parse(c.req.param('id'));
+        const requestId = z.uuid().parse(c.req.header('x-request-id'));
+        if (!c.req.header('content-type')?.startsWith('image/'))
+            throw new ExamError(415, 'IMAGE_TYPE', '请选择图片。');
+        if (imageJobs >= 4)
+            throw new ExamError(429, 'IMAGE_BUSY', '图片处理较多，请稍后重试。');
+        imageJobs++;
+        try {
+            return c.json(await work(user, id, requestId, await readBytes(c.req.raw, EXAM_SOURCE_IMAGE_BYTES)), 201);
+        } finally {
+            imageJobs--;
+        }
     }
-    finally {
-        imageJobs--;
-    } });
-    app.post('/api/v2/attempts/:id/materials/images', async (c) => { const { user } = await auth(c); const attemptId = z.uuid().parse(c.req.param('id')); const requestId = z.uuid().parse(c.req.header('x-request-id')); if (!c.req.header('content-type')?.startsWith('image/'))
-        throw new ExamError(415, 'IMAGE_TYPE', '请选择图片。'); if (imageJobs >= 4)
-        throw new ExamError(429, 'IMAGE_BUSY', '图片处理较多，请稍后重试。'); imageJobs++; try {
-        return c.json(await uploadAttemptMaterial(pool, storage, user, attemptId, requestId, await readBytes(c.req.raw, EXAM_SOURCE_IMAGE_BYTES), options.extraMediaAttemptId), 201);
-    }
-    finally {
-        imageJobs--;
-    } });
-    app.post('/api/v2/attempts/:id/shared-materials', async (c) => {
+    app.post('/api/v2/slots/:id/submissions', async (c) => {
+        const { user } = await auth(c);
         if (options.canSolve && !options.canSolve())
             throw new ExamError(503, 'SOLVING_UNAVAILABLE', '答题服务尚未配置，请联系管理员。');
-        return c.json(await attachSharedMaterials(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202);
+        return c.json(await submit(pool, user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202);
+    });
+    app.post('/api/v2/slots/:id/images', c => runImageUpload(c, (user, id, requestId, raw) => upload(pool, storage, user, id, requestId, raw, options.extraMediaAttemptId)));
+    app.post('/api/v2/attempts/:id/materials/images', c => runImageUpload(c, (user, attemptId, requestId, raw) => uploadAttemptMaterial(pool, storage, user, attemptId, requestId, raw, options.extraMediaAttemptId)));
+    app.post('/api/v2/attempts/:id/shared-materials', async (c) => {
+        const { user } = await auth(c);
+        if (options.canSolve && !options.canSolve())
+            throw new ExamError(503, 'SOLVING_UNAVAILABLE', '答题服务尚未配置，请联系管理员。');
+        return c.json(await attachSharedMaterials(pool, user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202);
     });
     app.post('/api/v2/slots/:id/pending-materials/:assetId/remove', async (c) => c.json(await removePendingMaterial(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), z.uuid().parse(c.req.param('assetId')))));
     app.get('/api/v2/media/:id', async (c) => {
@@ -296,10 +303,28 @@ export function createExamService(options: ExamServiceOptions) {
         if (!/^[a-zA-Z0-9_-]+\.(html|js|css|svg|woff2?|txt)$/.test(path))
             return c.json({ message: '入口不存在。' }, 404);
         try {
-            const bytes = await readFile(resolve(options.publicDir, path));
+            // Decision: .agents/notes/implemented/architecture/2026-12-13-exam-entry-and-static-delivery.md
+            const file = resolve(options.publicDir, path);
+            const compressible = /\.(js|css|svg|html)$/.test(path);
+            let encoding = compressible ? staticEncoding(c.req.header('accept-encoding')) : undefined;
+            let bytes: Buffer<ArrayBuffer> | undefined;
+            if (encoding) {
+                try { bytes = await readFile(file + (encoding === 'br' ? '.br' : '.gz')); }
+                catch (error) {
+                    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+                    encoding = undefined;
+                }
+            }
+            bytes ??= await readFile(file);
             const types: Record<string, string> = { txt: 'text/plain; charset=utf-8', html: 'text/html; charset=utf-8', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', woff2: 'font/woff2', woff: 'font/woff' };
             const type = types[path.split('.').at(-1) ?? ''] ?? 'application/octet-stream';
-            const headers = { 'content-type': type, 'cache-control': path === 'index.html' ? 'no-store' : /^heic-worker-[a-z0-9-]+\.js$/.test(path) ? 'no-cache' : 'public, max-age=31536000, immutable' };
+            const versioned = /-[A-Z0-9]{8}\.(js|css|svg|woff2?)$/.test(path) || /^heic-codec-\d+-\d+-\d+\.js$/.test(path);
+            const headers = {
+                'content-type': type, 'content-length': String(bytes.length),
+                'cache-control': path === 'index.html' ? 'no-store' : versioned ? 'public, max-age=31536000, immutable' : 'no-cache',
+                ...(compressible ? { vary: 'Accept-Encoding' } : {}),
+                ...(encoding ? { 'content-encoding': encoding } : {}),
+            };
             return c.req.method === 'HEAD' ? c.body(null, 200, headers) : c.body(bytes, 200, headers);
         }
         catch (error) {

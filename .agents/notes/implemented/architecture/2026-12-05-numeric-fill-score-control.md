@@ -25,6 +25,8 @@
 
 ## 后果与限制
 
+新入场的模拟模块按[难度分配决策](2026-12-18-difficulty-simulation.md)扩展候选提示范围，沿用本页数值检查。
+
 - 仅覆盖可解析为有理数的`numeric`填空；非数值符号表达式、未核验答案与简答/作文均安全回退并告警老师。
 - 多解顺延更新`answer_plan_items.action`，受`exam_attempts FOR UPDATE`串行化保护，不影响历史不可变表。
 

@@ -33,7 +33,10 @@ describe.skipIf(!url)('temporary practice integration', () => {
     if (!database) throw new Error('NO_DATABASE');
     await migrate(database.pool);
     const password = await hashPassword('synthetic-password-123'), admin = await bootstrap(database.pool, 'admin', '测试管理员', password);
-    for (const username of ['student', 'other']) await createUser(database.pool, admin, { username, displayName: username, password: 'synthetic-password-123', roles: ['student'] }, password);
+    // Student sessions are exclusive; a browser closing does not sign the student out.
+    for (const username of ['student', 'other', 'logout_student', 'camera_chrome', 'camera_webkit', 'exam_gate']) {
+      await createUser(database.pool, admin, { username, displayName: username, password: 'synthetic-password-123', roles: ['student'] }, password);
+    }
     root = await mkdtemp(join(tmpdir(), 'solveflow-practice-')); await mkdir(join(root, 'media'));
     bytes = await sharp({ create: { width: 4032, height: 3024, channels: 3, background: '#fff' } }).jpeg().toBuffer();
     practice = new PracticeJobs(async () => { calls++; return hold ? new Promise(resolve => { complete = resolve; }) : outcome(); });
@@ -57,19 +60,24 @@ describe.skipIf(!url)('temporary practice integration', () => {
     for (const table of ['media_assets', 'question_revisions', 'answer_runs', 'run_results', 'exam_attempts']) expect((await database?.pool.query('SELECT count(*)::integer AS n FROM exam_app.' + table))?.rows[0]?.n).toBe(0);
   });
   it('stops active work on logout and prevents a late answer from reopening it', async () => {
-    const cookie = await login('student'), id = randomUUID(); hold = true;
-    expect((await start(cookie, id)).status).toBe(202);
-    expect((await request('/auth/logout', cookie, 'POST')).status).toBe(200);
-    complete?.(outcome()); hold = false;
+    const cookie = await login('logout_student'), id = randomUUID(); hold = true;
+    try {
+      expect((await start(cookie, id)).status).toBe(202);
+      expect((await request('/auth/logout', cookie, 'POST')).status).toBe(200);
+    } finally {
+      hold = false;
+      complete?.(outcome());
+      complete = null;
+    }
     expect((await request('/practice/' + id, cookie)).status).toBe(401);
-    expect((await (await request('/practice/' + id, await login('student'))).json()).status).toBe('cancelled');
+    expect((await (await request('/practice/' + id, await login('logout_student'))).json()).status).toBe('cancelled');
   });
   for (const engine of ['chrome', 'webkit']) it('supports camera, gallery, transient answers and responsive layout in ' + engine, async () => {
     const browser: Browser = await (engine === 'chrome' ? chromium.launch({ executablePath: '/usr/bin/google-chrome' }) : webkit.launch());
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } }), errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     try {
-      await page.goto(origin); await page.getByLabel('用户名').fill('student'); await page.getByLabel('密码', { exact: true }).fill('synthetic-password-123'); await page.getByRole('button', { name: '登录', exact: true }).click();
+      await page.goto(origin); await page.getByLabel('用户名').fill('camera_' + engine); await page.getByLabel('密码', { exact: true }).fill('synthetic-password-123'); await page.getByRole('button', { name: '登录', exact: true }).click();
       await page.getByRole('heading', { name: '拍照解题', exact: true }).waitFor();
       expect(await page.getByRole('combobox', { name: '考试类型' }).textContent()).toContain('未指定');
       const chooser = page.waitForEvent('filechooser'); await page.getByRole('button', { name: '拍摄题目' }).click(); await (await chooser).setFiles([]);
@@ -91,11 +99,11 @@ describe.skipIf(!url)('temporary practice integration', () => {
   it('allows practice before a future exam and blocks dispatch once an assigned exam opens', async () => {
     if (!database) throw new Error('NO_DATABASE');
     const admin = (await service.session(await login('admin'))).user;
-    const student = (await service.session(await login('student'))).user;
+    const cookie = await login('exam_gate'), id = randomUUID();
+    const student = (await service.session(cookie)).user;
     const template = await createTemplate(database.pool, admin, { code: 'practice-gate', title: '合成门槛', exam: 'sat', modules: [{ code: 'm1', title: '模块一', sectionCode: 'math', questionCount: 1, durationSeconds: null }] });
     const sitting = await createSitting(database.pool, admin, { templateId: template.id, title: '未来考试', opensAt: new Date(Date.now() + 60000).toISOString(), closesAt: new Date(Date.now() + 3600000).toISOString() });
     const assignment = await createAssignment(database.pool, admin, { sittingId: sitting.id, studentId: student.id });
-    const cookie = await login('student'), id = randomUUID();
     expect((await start(cookie, id)).status).toBe(202);
     await vi.waitFor(async () => expect((await (await request('/practice/' + id, cookie)).json()).status).toBe('finished'));
     await database.pool.query("UPDATE exam_app.exam_assignments SET opens_at=now()-interval '1 minute' WHERE id=$1", [assignment.id]);

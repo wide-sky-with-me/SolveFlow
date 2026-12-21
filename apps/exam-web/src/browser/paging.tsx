@@ -2,6 +2,8 @@
 // Decision: .agents/notes/implemented/architecture/2026-11-09-browser-sync-continuity.md
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { z } from 'zod';
+import type { ListMemory } from './console-view.js';
+import { onForegroundRefresh } from './foreground-refresh.js';
 import { Icon } from '@solveflow/web-ui/icons';
 import { Select } from '@solveflow/web-ui/select';
 import { api, RequestError } from './api.js';
@@ -30,18 +32,23 @@ export function usePageResource<T>(schema: z.ZodType<T>, url: string|null, inter
     const refreshManually=useCallback(()=>read(false,true),[read]);
     useEffect(()=>{
         void refresh();
-        const foreground=()=>{if(document.visibilityState==='visible')void refresh();};
-        const polling=!!url&&interval>0;
-        const timer=polling?setInterval(foreground,interval):null;
-        if(polling){document.addEventListener('visibilitychange',foreground);window.addEventListener('online',foreground);}
-        return()=>{if(timer)clearInterval(timer);document.removeEventListener('visibilitychange',foreground);window.removeEventListener('online',foreground);const old=active.current;active.current=null;old?.controller.abort();};
+        const stop = url && interval > 0 ? onForegroundRefresh(refresh, interval) : null;
+        return () => {
+            stop?.();
+            const old = active.current;
+            active.current = null;
+            old?.controller.abort();
+        };
     },[refresh,url,interval]);
     const data=snapshot?.key===url?snapshot.data:null,error=failure?.key===url?failure.message:'';
     return {data,error,errorStatus:failure?.key===url?failure.status:null,loading:!!url&&data===null&&!error,refreshing:manualKey===url&&!!active.current?.manual,refresh,refreshManually};
 }
 
-export function useListQuery() {
-    const [state,setState]=useState<{page:number;pageSize:number;q:string;filter:string;filters:Record<string,string>}>({page:1,pageSize:20,q:'',filter:'',filters:{}});
+export function useListQuery(memory?: ListMemory) {
+    const [state,setState]=useState<{page:number;pageSize:number;q:string;filter:string;filters:Record<string,string>}>({page:1,pageSize:20,q:'',filter:'',filters:{},...memory?.pagination});
+    useEffect(() => {
+        if (memory) memory.pagination = { page: state.page, pageSize: state.pageSize };
+    }, [memory, state.page, state.pageSize]);
     return {...state,setParam:(key:string,value:string)=>setState(s=>({...s,filters:{...s.filters,[key]:value},page:1})),setPage:(page:number)=>setState(s=>({...s,page})),setPageSize:(pageSize:number)=>setState(s=>({...s,pageSize,page:1})),setQ:(q:string)=>setState(s=>({...s,q,page:1})),setFilter:(filter:string)=>setState(s=>({...s,filter,page:1}))};
 }
 

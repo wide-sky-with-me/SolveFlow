@@ -9,6 +9,7 @@ import { chromium, expect as browserExpect } from '@playwright/test';
 import sharp from 'sharp';
 import {
     bootstrap,
+    cancelJob,
     claimJob,
     connectDatabase,
     createAssignment,
@@ -22,6 +23,7 @@ import {
     snapshot,
     startAttempt,
     submit,
+    teacherConfirm,
 } from '@solveflow/db';
 import { SolveOutcomeSchema } from '@solveflow/contracts/agent';
 import { validSatResponse } from '@solveflow/contracts/numeric-simulation';
@@ -49,6 +51,7 @@ function numericOutcome(
         verified?: boolean;
         satSpr?: boolean;
         hasMultipleValidAnswers?: boolean;
+        difficulty?: { knowledge: number; solving: number; confidence: 'high' | 'medium' | 'low' };
         plausibleWrongValues?: string[];
         text?: string;
     } = {},
@@ -68,6 +71,7 @@ function numericOutcome(
             kind: 'answer',
             problem: { text: options.text ?? 'Solve for x.', subject: 'math', response, uncertainties: [] },
             responseValue: value,
+            ...(options.difficulty ? { difficulty: options.difficulty } : {}),
             ...(options.hasMultipleValidAnswers !== undefined ? { hasMultipleValidAnswers: options.hasMultipleValidAnswers } : {}),
             ...(options.plausibleWrongValues ? { plausibleWrongValues: options.plausibleWrongValues } : {}),
             answer: `经过代入与化简，最终结果是 ${value}。`,
@@ -174,7 +178,7 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
         // Slot 1: model gives equivalence trap (1/2, .50) + SAT length trap (123456) + valid distractor (0.25).
         const job1 = await submitAndClaim(student, slotEq.id);
         expect(job1.planAction).toBe('simulate_alternative');
-        const out1 = numericOutcome('0.5', { plausibleWrongValues: ['1/2', '.50', '0.25'] });
+        const out1 = numericOutcome('0.5', { plausibleWrongValues: ['1/2', '.50', '0.25'], difficulty: { knowledge: 4, solving: 5, confidence: 'high' } });
         // Draft must stay suppressed on simulate_alternative slots.
         if (out1.status === 'completed' && out1.candidate.kind === 'answer') {
             expect(await publishDraft(pool(), job1, out1.candidate)).toBe(false);
@@ -231,6 +235,10 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
 
         const teacherDetail = await slotDetail(pool(), teacher, slotEq.id);
         expect(teacherDetail.slot.originalResponseValue).toBe('0.5');
+        expect(teacherDetail.slot).toMatchObject({ difficulty: { knowledge: 4, solving: 5 }, simulationDecision: 'difficulty', initialPlanAction: 'simulate_alternative' });
+        expect(sEq.simulationDecision).toBe('difficulty');
+        expect(sRep.simulationDecision).toBe('fallback');
+        expect(JSON.stringify(studentSnap)).not.toMatch(/difficulty|initialPlanAction|simulationDecision/);
 
         // Real Chrome E2E: verify BOTH student view (clean .answer-fill, no derivation/leak) and teacher Monitor view.
         const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
@@ -265,11 +273,14 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
             await browserExpect(simSummary).toContainText('计划错3');
             await browserExpect(simSummary).toContainText('已生效3');
             await browserExpect(simSummary).toContainText('未生效0');
+            await browserExpect(simSummary).toContainText('难题优先1');
+            await browserExpect(simSummary).toContainText('随机兜底2');
             // Grid button carries numeric arrow tag.
             const slotEqButton = monitor.getByRole('button', { name: new RegExp(`数学一 · 第${slotEq.position}题`) });
             await browserExpect(slotEqButton).toContainText('模拟错 0.5→0.25');
             await slotEqButton.click();
             await browserExpect(monitor.locator('.simulation-diff-line')).toHaveText('AI 原值 0.5 → 学生展示 0.25');
+            await browserExpect(monitor.getByLabel('难度与控分依据')).toContainText('知识 4 · 做题 5 · 综合 4.6');
             // Open ledger details and check both original and shown values.
             await simSummary.locator('summary').click();
             await browserExpect(simSummary.locator('table')).toContainText('AI 原答案');
@@ -277,6 +288,9 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
             await browserExpect(simSummary.locator('table')).toContainText('0.25');
             await browserExpect(simSummary.locator('table')).toContainText('1/3');
             await browserExpect(simSummary.locator('table')).toContainText('2/3');
+            await teacherPage.setViewportSize({ width: 390, height: 844 });
+            await browserExpect(simSummary.locator('table')).toContainText('难题优先');
+            expect(await monitor.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
             expect(pageErrors).toEqual([]);
         } finally {
             await studentCtx.close();
@@ -284,6 +298,64 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
             await browser.close();
         }
     }, 40000);
+
+    it('swaps one hard numeric slot for an unspent plan, never leaking a draft or spending it twice', async () => {
+        const { student, attemptId } = await createSatAttempt('asm_s1', '难度优先', 6, 1);
+        const before = await snapshot(pool(), teacher, attemptId);
+        const original = before.slots.find(s => s.planAction === 'simulate_alternative')!;
+        const candidates = before.slots.filter(s => s.planAction === 'original').slice(0, 2);
+        const tasks = [];
+        const outcome = numericOutcome('16', { difficulty: { knowledge: 4, solving: 5, confidence: 'high' }, plausibleWrongValues: ['8'] });
+        if (outcome.status !== 'completed') throw new Error('BAD_FIXTURE');
+        for (const slot of candidates) {
+            const job = await submitAndClaim(student, slot.id);
+            expect(job.simulationModule).toBe(true);
+            expect(await publishDraft(pool(), job, outcome.candidate)).toBe(false);
+            tasks.push(job);
+        }
+        expect(await Promise.all(tasks.map(job => finishJob(pool(), job, outcome, null)))).toEqual([true, true]);
+        expect(await finishJob(pool(), tasks[0]!, outcome, null)).toBe(false);
+        const fallback = await submitAndClaim(student, original.id);
+        expect(fallback.planAction).toBe('original');
+        expect(await finishJob(pool(), fallback, outcome, null)).toBe(true);
+        const after = await snapshot(pool(), teacher, attemptId);
+        const applied = after.slots.filter(s => s.presentation?.simulated);
+        expect(applied).toHaveLength(1);
+        expect(applied[0]?.presentation?.answer).toBe('8');
+        expect(after.slots.filter(s => s.planAction === 'simulate_alternative')).toHaveLength(1);
+        for (const slot of candidates) {
+            const detail = await slotDetail(pool(), student, slot.id);
+            expect(JSON.stringify(detail)).not.toMatch(/difficulty|plausibleWrongValues|planAction|initialPlanAction|simulationDecision/);
+        }
+    });
+
+    it('uses the last verified spare when its rating is missing and the final planned item fails verification', async () => {
+        const { student, attemptId } = await createSatAttempt('asm_spare', '末段漏评', 3, 1);
+        const before = await snapshot(pool(), teacher, attemptId);
+        const [first, spare] = before.slots.filter(s => s.planAction === 'original');
+        const last = before.slots.find(s => s.planAction === 'simulate_alternative');
+        if (!first || !spare || !last) throw new Error('MISSING_SPARE_SLOTS');
+        const initial = await submitAndClaim(student, first.id);
+        await finishJob(pool(), initial, numericOutcome('2', { difficulty: { knowledge: 1, solving: 1, confidence: 'high' } }), null);
+        const unrated = await submitAndClaim(student, spare.id);
+        const safe = numericOutcome('7', { plausibleWrongValues: ['8'] });
+        if (safe.status !== 'completed') throw new Error('INVALID_SPARE_ANSWER');
+        expect(await publishDraft(pool(), unrated, safe.candidate)).toBe(false);
+        expect(await finishJob(pool(), unrated, safe, null)).toBe(true);
+        const final = await submitAndClaim(student, last.id);
+        expect(final.simulationModule).toBe(false);
+        const unverified = numericOutcome('9', { verified: false });
+        if (unverified.status !== 'completed') throw new Error('INVALID_FINAL_ANSWER');
+        expect(await finishJob(pool(), final, unverified, null)).toBe(true);
+        const after = await snapshot(pool(), teacher, attemptId);
+        expect(after.slots.filter(s => s.presentation?.simulated)).toMatchObject([
+            { id: spare.id, simulationDecision: 'deadline', presentation: { answer: '8', verified: false } },
+        ]);
+        expect(after.slots.filter(s => s.planAction === 'simulate_alternative')).toHaveLength(1);
+        expect(after.slots.find(s => s.id === last.id)?.presentation).toMatchObject({
+            answer: unverified.candidate.answer, simulated: false, verified: false,
+        });
+    });
 
     it('refuses to simulate unverified numeric answers without silently deferring quota', async () => {
         const { student, attemptId } = await createSatAttempt('num_s2', '填空考生乙', 4, 1);
@@ -299,6 +371,73 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
         expect(updated.presentation?.answer).toContain('24');
         expect(updated.presentation?.notAppliedReason).toBe('原答案尚未通过核验，不自动替换数值。');
         expect(after.slots.filter(s => s.planAction === 'simulate_alternative')).toHaveLength(1);
+
+        // Keep the failed attempt visible until a replacement actually succeeds.
+        const pending = after.slots.filter(s => s.planAction === 'original').slice(0, 2);
+        const jobs = [];
+        for (const slot of pending) jobs.push(await submitAndClaim(student, slot.id));
+        const results = await Promise.all(jobs.map(j => finishJob(pool(), j, numericOutcome('24'), null)));
+        expect(results).toEqual([true, true]);
+        const recovered = await snapshot(pool(), teacher, attemptId);
+        expect(recovered.slots.filter(s => s.presentation?.simulated)).toHaveLength(1);
+        expect(recovered.slots.filter(s => s.planAction === 'simulate_alternative')).toHaveLength(1);
+        expect(recovered.slots.find(s => s.id === planned.id)?.presentation?.answer).toContain('24');
+        expect(recovered.slots.find(s => s.presentation?.simulated)?.simulationDecision).toBe('recovery');
+        expect((await slotDetail(pool(), student, planned.id)).slot.presentation?.notAppliedReason).toBeNull();
+        expect((await snapshot(pool(), student, attemptId)).slots.find(s => s.id === planned.id)?.presentation?.notAppliedReason).toBeNull();
+    });
+
+    it('defers an easy plan, protects a published draft and recovers after cancellation or teacher override', async () => {
+        const { student, attemptId } = await createSatAttempt('asm_s2', '顺延与取消', 8, 1);
+        const current = () => snapshot(pool(), teacher, attemptId);
+        const planned = (await current()).slots.find(s => s.planAction === 'simulate_alternative')!;
+        const first = await submitAndClaim(student, planned.id);
+        const easy = numericOutcome('7', { difficulty: { knowledge: 1, solving: 1, confidence: 'high' } });
+        const hard = numericOutcome('7', { difficulty: { knowledge: 5, solving: 5, confidence: 'high' } });
+        if (easy.status !== 'completed') throw new Error('BAD_FIXTURE');
+        expect(await publishDraft(pool(), first, easy.candidate)).toBe(false);
+        await finishJob(pool(), first, easy, null);
+        const moved = await current();
+        expect(moved.slots.find(s => s.id === planned.id)).toMatchObject({
+            initialPlanAction: 'simulate_alternative', planAction: 'original', simulationDecision: 'deferred',
+            presentation: { simulated: false },
+        });
+        const target = moved.slots.find(s => s.planAction === 'simulate_alternative')!;
+        const available = moved.slots.filter(s => s.revision === 0 && s.planAction === 'original');
+        const published = await submitAndClaim(student, available[0]!.id);
+        expect(await publishDraft(pool(), published, easy.candidate)).toBe(true);
+        await finishJob(pool(), published, hard, null);
+        expect((await current()).slots.find(s => s.id === published.slotId)?.presentation?.simulated).toBe(false);
+        const cancelled = await submitAndClaim(student, target.id);
+        await cancelJob(pool(), student, cancelled.id);
+        expect(await finishJob(pool(), cancelled, hard, null)).toBe(false);
+        const next = await submitAndClaim(student, available[1]!.id);
+        expect(await publishDraft(pool(), next, easy.candidate)).toBe(false);
+        await finishJob(pool(), next, easy, null);
+        expect((await current()).slots.find(s => s.id === next.slotId)?.presentation?.simulated).toBe(true);
+        await teacherConfirm(pool(), teacher, next.slotId, { requestId: randomUUID(), expectedRevision: 1, expectedRunId: next.id, answer: '7', selectedOptions: null, note: '已人工确认。' });
+        const replacement = await submitAndClaim(student, available[2]!.id);
+        await finishJob(pool(), replacement, numericOutcome('9'), null);
+        const final = await current();
+        expect(final.slots.filter(s => s.presentation?.simulated).map(s => s.id)).toEqual([replacement.slotId]);
+        expect(final.slots.find(s => s.id === next.slotId)?.presentation).toMatchObject({ humanConfirmed: true, answer: '7' });
+    });
+
+    it('preserves the frozen random plan of a pre-upgrade attempt without requesting difficulty', async () => {
+        const { student, attemptId } = await createSatAttempt('asm_legacy', '旧考试', 4, 1);
+        await pool().query('UPDATE exam_app.answer_plan_items SET initial_action=NULL WHERE attempt_id=$1', [attemptId]);
+        const before = await snapshot(pool(), teacher, attemptId);
+        const planned = before.slots.find(s => s.planAction === 'simulate_alternative')!;
+        const original = before.slots.find(s => s.planAction === 'original')!;
+        expect(planned.initialPlanAction).toBeUndefined();
+        const first = await submitAndClaim(student, original.id);
+        expect(first.simulationModule).toBe(false);
+        await finishJob(pool(), first, numericOutcome('7', { difficulty: { knowledge: 5, solving: 5, confidence: 'high' } }), null);
+        const last = await submitAndClaim(student, planned.id);
+        expect(last.simulationModule).toBe(false);
+        await finishJob(pool(), last, numericOutcome('12'), null);
+        const after = await snapshot(pool(), teacher, attemptId);
+        expect(after.slots.filter(s => s.presentation?.simulated).map(s => s.id)).toEqual([planned.id]);
     });
 
     it('handles multi-answer numeric questions: applies valid out-of-range distractor, defers quota when unphotographed slot exists, or reports reason when exhausted', async () => {
@@ -348,8 +487,10 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
         const plannedC = snapC0.slots.find(s => s.planAction === 'simulate_alternative')!;
         // Photograph the only original slot first so no unphotographed original slot remains.
         const jobNormC = await submitAndClaim(caseC.student, normalC.id);
+        expect(jobNormC.noRankingChoice).toBe(false);
         expect(await finishJob(pool(), jobNormC, numericOutcome('10'), null)).toBe(true);
         const jobPlanC = await submitAndClaim(caseC.student, plannedC.id);
+        expect(jobPlanC.noRankingChoice).toBe(true);
         expect(await finishJob(pool(), jobPlanC, numericOutcome('7', { hasMultipleValidAnswers: true }), null)).toBe(true);
         const snapC1 = await snapshot(pool(), teacher, caseC.attemptId);
         const finalC = snapC1.slots.find(s => s.id === plannedC.id)!;

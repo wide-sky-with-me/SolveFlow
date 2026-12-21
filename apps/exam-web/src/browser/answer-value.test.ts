@@ -34,3 +34,17 @@ describe('compact non-choice answers', () => {
     expect(answerValue({ answer: '**结果：' + 'a'.repeat(100) + '**', selectedOptions: null })).toBeNull();
   });
 });
+
+it('recognizes standalone TeX in historical answers without summarizing code, paths or prose', () => {
+  for (const value of [
+    String.raw`\frac{2x+1}{x-1}`, String.raw`-\dfrac{\sqrt{x^2+1}}{2}`,
+    String.raw`\sqrt[3]{\frac{x}{y}}`, String.raw`x=\tfrac{1}{2}\pi`,
+  ]) expect(answerValue({ answer: value })).toBe(value);
+  for (const answer of [
+    String.raw`\frac{1}`, String.raw`\frac{1}{2`, String.raw`\sqrt{}`,
+    String.raw`C:\frac{1}{2}`, String.raw`\\frac{1}{2}`, String.raw`\frac{a}{b} is the result`,
+    String.raw`\frac{1}{2}\href{https://example.org}{x}`, '`\\frac{1}{2}`',
+    String.raw`\frac{\unknown}{2}`, String.raw`\frac{1}{ }`, String.raw`\frac{here is text}{2}`,
+    String.raw`\frac{1}{2} 与 $12`, String.raw`\frac{1}{2} + $x$`,
+  ]) expect(answerValue({ answer })).toBeNull();
+});

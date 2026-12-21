@@ -6,7 +6,8 @@ import { ExamTypeSchema } from './exam.js';
 import { ProblemStatementSchema, KnowledgeDetailsSchema } from "./learning-content.js";
 import { ActTranscriptionChecksSchema } from './act-transcription.js';
 export { ActTranscriptSchema, actProblem, type ActTranscript } from './act-transcription.js';
-export { normalizeGeneratedCandidate } from './model-output.js';
+import { DifficultySchema } from './model-output.js';
+export { DifficultySchema, type Difficulty, normalizeGeneratedCandidate } from './model-output.js';
 export { ProblemStatementSchema, KnowledgeDetailsSchema, originalIllustrationBounds, type ProblemStatement, type KnowledgeDetail } from "./learning-content.js";
 import { FiguresSchema } from "./figure.js";
 import { ChemistrySchema } from './chemistry.js';
@@ -98,7 +99,7 @@ const QuestionGroupSchema = z.strictObject({
 }).superRefine(checkSelection);
 
 /** Solver can reference evidence IDs, never invent URLs or set verification. */
-export const AnswerCandidateSchema = z.strictObject({
+const standardAnswer = z.strictObject({
   ...candidateFields, kind: z.literal("answer"), answer: text(MAX_ANSWER_CHARACTERS), selectedOptions: selectedOptions.optional(), steps, clarificationQuestions: z.array(text(500)).max(0),
   ...responseFields,
   figures: FiguresSchema.optional(), knowledgeDetails: KnowledgeDetailsSchema.optional(),
@@ -121,6 +122,7 @@ export const AnswerCandidateSchema = z.strictObject({
     }
   }
 });
+export const AnswerCandidateSchema = standardAnswer.safeExtend({ difficulty: DifficultySchema.optional() });
 export const ClarificationCandidateSchema = z.strictObject({
   ...candidateFields, kind: z.literal("clarification"), answer: z.null(), steps: z.array(TeachingStepSchema).max(0), clarificationQuestions: z.array(text(500)).min(1).max(5),
   refusalReason: z.enum(["policy", "emergency"]).optional(),
@@ -132,7 +134,7 @@ export function policyRefusal(reason: "policy" | "emergency" = "policy") {
     knowledgePoints: [], citationIds: [], clarificationQuestions: [reason === "emergency" ? "你的安全很重要。如果你或他人正在面临危险，请立即联系当地急救或身边可信任的成年人，尽量远离危险物品并寻求陪伴。" : "我可以帮助解答学习题目，包括中立的政治、历史和安全教育课程题，但不能提供政治动员、立场宣传或危险操作指导。请提供一道合适的学习题，或继续询问解题方法。"] });
 }
 /** New generation requires learning metadata; stored v1 records remain readable without it. */
-export const GeneratedAnswerCandidateSchema = AnswerCandidateSchema.safeExtend({
+export const GeneratedAnswerCandidateSchema = standardAnswer.safeExtend({
   knowledgeDetails: KnowledgeDetailsSchema.optional(),
   questions: z.array(QuestionGroupSchema.safeExtend({ problem: ProblemStatementSchema, knowledgeDetails: KnowledgeDetailsSchema.optional() })).min(2).max(4).optional(),
 });
@@ -212,12 +214,17 @@ export const ToolEvidenceSchema = z.strictObject({
 export type ToolEvidence = z.infer<typeof ToolEvidenceSchema>;
 const evidence = z.array(ToolEvidenceSchema).max(16).refine(values => new Set(values.map(item => item.id)).size === values.length, "证据标识符不能重复");
 
-export const BriefSolverCandidateSchema = z.discriminatedUnion("kind", [AnswerCandidateSchema.safeExtend({
+const briefAnswer = standardAnswer.safeExtend({
   answer: text(MAX_ANSWER_CHARACTERS), steps: z.array(TeachingStepSchema).max(0), knowledgeDetails: KnowledgeDetailsSchema.max(0).optional(), knowledgePoints: z.array(text(120)).max(0),
   questions: z.array(QuestionGroupSchema.safeExtend({ problem: ProblemStatementSchema, stepIds: z.array(IdentifierSchema).max(0), knowledgeDetails: KnowledgeDetailsSchema.max(0).optional() })).min(2).max(4).optional(),
-}), ClarificationCandidateSchema]);
+});
+export const BriefSolverCandidateSchema = z.discriminatedUnion('kind', [briefAnswer, ClarificationCandidateSchema]);
+export const AssessedSolverCandidateSchema = z.discriminatedUnion('kind', [
+  briefAnswer.safeExtend({ difficulty: DifficultySchema.optional() }), ClarificationCandidateSchema,
+]);
 
 const inputFields = {
+  assessDifficulty: z.literal(true).optional(),
   exam: ExamTypeSchema.optional(),
   verificationMode: z.enum(["automatic", "manual"]).optional(),
   answerMode: z.enum(["brief", "detailed"]).optional(),

@@ -72,7 +72,7 @@ export function EndExamButton({ id, timing, title, studentName, onEnded }: { id:
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
   return <>{!timing.endedAt && timing.startedAt && <button className="quiet end-exam-button" onClick={() => { setOpen(true); setError(''); }}>结束考试</button>}
-    {open && !timing.endedAt && <Dialog title="结束本场考试？" onClose={() => { if (!busy) setOpen(false); }}>
+    {open && !timing.endedAt && <Dialog title="结束本场考试？" closeDisabled={busy} onClose={() => setOpen(false)}>
       <p><strong>{studentName ? studentName + ' · ' : ''}{title}</strong></p><p>结束后停止未完成的答题，保留已保存的题目和答案，不能继续拍题。用时将固定保存。</p>
       <ErrorText error={error}/><div className="dialog-footer"><button disabled={busy} onClick={() => setOpen(false)}>继续考试</button><button className="primary" disabled={busy} onClick={() => void finish()}>{busy ? '正在结束…' : '确认结束'}</button></div>
     </Dialog>}

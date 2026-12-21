@@ -27,9 +27,27 @@
   border-radius: 12px;
   overflow: hidden;
   background: var(--field);
-  cursor: pointer;
   padding: 0;
   text-align: center;
+}
+
+.shared-materials-dialog .shared-thumb-select {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.shared-materials-dialog .shared-thumb-select:disabled {
+  opacity: 1;
+  cursor: default;
 }
 
 .shared-materials-dialog .shared-thumb.active {
@@ -38,7 +56,7 @@
 }
 
 .shared-materials-dialog .shared-thumb.unbound {
-  border-color: var(--sf-warning-border, #d97706);
+  border-color: var(--sf-warning-border);
 }
 
 .shared-materials-dialog .shared-thumb img {
@@ -61,6 +79,7 @@
 .shared-materials-dialog .shared-range-bar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
   margin: 10px 0 12px;
@@ -70,14 +89,22 @@
   background: var(--field);
 }
 
+.shared-materials-dialog .shared-range-inputs,
+.shared-materials-dialog .shared-range-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .shared-materials-dialog .shared-range-bar select {
-  min-height: 36px;
-  padding: 4px 8px;
+  min-height: 44px;
+  padding: 6px 10px;
   border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .shared-materials-dialog .shared-slot-grid {
@@ -122,9 +149,71 @@
 }
 
 .shared-materials-dialog .shared-summary {
-  margin: 10px 0 0;
+  margin: 0 0 10px;
   font-size: 13px;
   color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  dialog.shared-materials-dialog {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - max(20px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 12px));
+  }
+
+  .shared-materials-dialog .shared-mode-bar {
+    gap: 8px;
+  }
+
+  .shared-materials-dialog .shared-upload-actions {
+    width: 100%;
+  }
+
+  .shared-materials-dialog .shared-upload-actions > button {
+    flex: 1;
+    min-width: 0;
+    padding: 10px;
+    font-size: 14px;
+  }
+
+  .shared-materials-dialog .shared-thumbs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+  }
+
+  .shared-materials-dialog .shared-thumb {
+    flex: 0 0 88px;
+    width: 88px;
+  }
+
+  .shared-materials-dialog .shared-range-bar {
+    padding: 10px;
+  }
+
+  .shared-materials-dialog .shared-range-inputs,
+  .shared-materials-dialog .shared-range-actions {
+    width: 100%;
+  }
+
+  .shared-materials-dialog .shared-range-inputs > select {
+    flex: 1;
+    min-width: 64px;
+  }
+
+  .shared-materials-dialog .shared-range-actions > button {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 6px;
+    font-size: 13px;
+  }
+
+  .shared-materials-dialog .shared-slot-grid {
+    max-height: none;
+    overflow: visible;
+    grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+  }
 }
 
 .pending-materials-bar {

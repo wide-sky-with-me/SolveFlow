@@ -1,3 +1,4 @@
+import { useListMemory, useListScroll } from './console-view.js';
 // Decision: .agents/notes/implemented/architecture/2026-11-04-managed-exam-audit-fixes.md
 // Decision: .agents/notes/implemented/architecture/2026-11-03-exam-resolution-notifications.md
 import { useEffect, useState } from 'react';
@@ -5,20 +6,24 @@ import { ExamIssueQueueSchema, ExamChoicePageSchema, type ExamAssignment, type E
 import { RemoteSelect } from './remote-select.js';
 import { ListSearch } from './paging.js';
 import { Select } from '@solveflow/web-ui/select';
+import { onForegroundRefresh } from './foreground-refresh.js';
 import { Icon } from '@solveflow/web-ui/icons';
 import { api } from './api.js';
 import { alertLabels, awaitingVerification, ErrorText } from './components.js';
 import { FilterActions, useStagedFilters } from './list-filters.js';
 
 export function IssueQueue({ onOpen, initialReason = '', initialSitting = '' }: { assignments?: ExamAssignment[]; onOpen: (item: ExamIssueQueueItem) => void; initialReason?: string; initialSitting?: string }) {
-    const query = useStagedFilters({ q: '', reason: initialReason, sittingId: initialSitting, studentId: '', includeEnded: '' });
+    const memory = useListMemory('issues');
+    const query = useStagedFilters({ q: '', reason: initialReason, sittingId: initialSitting, studentId: '', includeEnded: '' }, memory);
     const { reason, sittingId: sitting, studentId: student, q, includeEnded } = query.applied;
-    const [cursors, setCursors] = useState<string[]>([]);
+    const [cursors, setCursors] = useState<string[]>(memory?.cursors ?? []);
+    useEffect(() => { if (memory) memory.cursors = cursors; }, [memory,cursors]);
     function applyFilters() { query.apply(); setCursors([]); }
     function resetFilters() { query.reset(); setCursors([]); }
     const [result, setResult] = useState<{ key: string; data: ReturnType<typeof ExamIssueQueueSchema.parse> } | null>(null), [error, setError] = useState('');
     const cursor = cursors.at(-1), key = JSON.stringify([reason, sitting, student, cursor, q, includeEnded]);
     const page = result?.key === key ? result.data : null;
+    useListScroll(memory, !!page);
     useEffect(() => {
         const controller = new AbortController();
         let pending = false;
@@ -42,8 +47,8 @@ export function IssueQueue({ onOpen, initialReason = '', initialSitting = '' }: 
             } finally { pending = false; }
         };
         void sync();
-        const timer = setInterval(() => void sync(), 5000);
-        return () => { controller.abort(); clearInterval(timer); };
+        const stop = onForegroundRefresh(sync, 5000);
+        return () => { controller.abort(); stop(); };
     }, [key, reason, sitting, student, cursor, q, includeEnded]);
     return <section className="panel issue-queue" aria-label="待处理题队列">
       <div className="section-head"><h2>待处理题</h2>{page && <span className="badge">{page.total} 题</span>}</div>
