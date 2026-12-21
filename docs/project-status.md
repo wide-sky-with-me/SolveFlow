@@ -1,6 +1,6 @@
 # 发布状态与待办
 
-腾讯云中心考试与 Mac Web 核对至 2026-12-13。其他环境的版本和验收日期见各自记录。
+腾讯云中心考试核对至 2026-12-21，Mac Web 核对至 2026-12-13。
 
 ## 本机与远程版本
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 本机 Web 3100 | 保留10/29工作台构建；本轮只改API易私有预设，服务未启动 | [工作台与草稿](postmortem/2026-10-29-ui-workbench-repair.md) |
 | 远程 Mac Web 3131 | main `20261213-main-ux-network`，双 HTTPS 入口，32/32 | [发布版本](postmortem/2026-12-13-exam-ui-network.md) |
-| 腾讯云中心考试 | `20261213-exam-math`，选项和答案支持独立分式，迁移 14 | [发布验收](postmortem/2026-12-13-exam-math.md) |
+| 腾讯云中心考试 | `20261221-simulation-v3-ff8e70b`，迁移 17，已演练旧版恢复 | [发布验收](postmortem/2026-12-21-exam-simulation-release.md) |
 | Android / iOS | 工作区0.1.82/build83；Android隔离模拟器、iOS三项XCTest及真机目标编译已有验收；IPA未签名，真机与发行另验 | [模拟器与修复](postmortem/2026-10-30-android-emulator.md)、[前轮PDF](postmortem/2026-10-30-native-pdf.md) |
 
 入口：[Web](cookbook/local-web.md)、[报告](postmortem/README.md#按问题查报告)。两分支提交前核对见[整理记录](postmortem/2026-11-11-branch-commit-check.md)。
@@ -34,7 +34,7 @@
 
 | 范围 | 当前记录与限制 | 证据 |
 | --- | --- | --- |
-| 难题优先 | 迁移 17 后新入场启用第三版，未上线 | [对照验收](postmortem/2026-12-19-simulation-v3.md) |
+| 难题优先 | 新入场启用第三版，已有计划不变 | [对照验收](postmortem/2026-12-19-simulation-v3.md) |
 | 已发布界面 | 教师三面板、组合查询、静默同步；补图说明、换图恢复、中文搜索、通知与窄屏按钮已修复 | [界面巡查](postmortem/2026-11-17-managed-ui-audit.md)、[补图验收](postmortem/2026-11-17-managed-supplement-notices.md) |
 | 已发布后端 | 共享材料、单会话、数值填空模拟、迁移检查。上海 COS 存放题图，持续负载未验 | [本轮发布](postmortem/2026-12-13-exam-migration-readiness.md)、[限流与回收](postmortem/2026-12-03-login-throttle-and-host-memory.md)、[COS 迁移](postmortem/2026-12-01-lighthouse-cos-media.md) |
 | 场次与学生交互 | 两级改名/归档/成员汇总、教师独立消息、考试记录分类及选项/填空答案预览已有实现及隔离证据 | [场次与消息](postmortem/2026-11-07-exam-history-messages-events.md)、[答案预览](postmortem/2026-11-07-non-choice-answer-values.md) |
