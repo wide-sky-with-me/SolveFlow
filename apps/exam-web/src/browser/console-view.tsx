@@ -7,7 +7,7 @@ export type ListMemory = {
     cursors?: string[];
     scroll?: number;
 };
-export type ListKey = 'users' | 'tracking' | 'issues' | 'sittings' | 'templates' | 'assignments' | 'overview';
+export type ListKey = 'users' | 'tracking' | 'issues' | 'sittings' | 'templates' | 'assignments' | 'overview' | 'practice';
 type Views = Record<ListKey, ListMemory>;
 export const ConsoleViews = createContext<Views | null>(null);
 
@@ -29,7 +29,7 @@ export function useListScroll(memory: ListMemory | undefined, ready: boolean) {
 }
 
 export function newViews(): Views {
-    return { users: {}, tracking: {}, issues: {}, sittings: {}, templates: {}, assignments: {}, overview: {} };
+    return { users: {}, tracking: {}, issues: {}, sittings: {}, templates: {}, assignments: {}, overview: {}, practice:{} };
 }
 
 const tabs = ['sittings', 'assignments', 'templates'];

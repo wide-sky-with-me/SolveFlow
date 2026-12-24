@@ -21,6 +21,8 @@ import type { ExamStorage } from './storage.js';
 import { clientAddressResolver } from './client-address.js';
 import { ExamPracticeRequestSchema } from '@solveflow/contracts/exam-practice';
 import type { PracticeJobs } from './practice.js';
+import { practicePage } from '@solveflow/db';
+import { practiceDetail, practiceImage, recordPractice } from './practice-records.js';
 import { examTransport, examOrigins } from './transport.js';
 import type { ModelServices } from './model-services.js';
 import { ExamModelServiceCodeSchema, ExamModelServiceSelectSchema, ExamModelServiceUpdateSchema, ExamModelServiceCheckSchema } from '@solveflow/contracts/exam-model-services';
@@ -179,7 +181,15 @@ export function createExamService(options: ExamServiceOptions) {
             if (scheduled) throw new ExamError(409, 'EXAM_AVAILABLE', '当前已有考试安排，请进入考试拍题。');
         };
         await authorize();
-        return c.json(await practice.start(user.id, request, () => readBytes(c.req.raw, EXAM_SOURCE_IMAGE_BYTES), authorize), 202);
+        return c.json(await practice.start(user.id, request, () => readBytes(c.req.raw, EXAM_SOURCE_IMAGE_BYTES), authorize,
+            bytes=>recordPractice(pool,options.storage,user.id,request,bytes)), 202);
+    });
+    app.get('/api/v2/admin/practice/page',async c=>c.json(await practicePage(pool,(await auth(c)).user,c.req.query())));
+    app.get('/api/v2/admin/practice/:id',async c=>c.json(await practiceDetail(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')))));
+    app.get('/api/v2/admin/practice/:id/image',async c=>{
+        const access=await practiceImage(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')));
+        const body=c.req.method==='HEAD'?null:await media.read(access,false,c.req.raw.signal);
+        return new Response(body,{headers:{'content-type':'image/jpeg','cache-control':'private, no-store','content-length':String(access.byteSize)}});
     });
     app.get('/api/v2/practice/:id', async c => {
         const { user } = await auth(c);

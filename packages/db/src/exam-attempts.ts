@@ -9,7 +9,7 @@ import { pinRunModelService } from './exam-model-services.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
-import { EXAM_MATERIAL_COUNT, EXAM_QUESTION_IMAGE_BYTES, ExamAttemptSchema, ExamDetailSchema, ExamEventsSchema, ExamSubmissionSchema, ExamTemplateSchema, ExamSlotSchema, type ExamUser } from '@solveflow/contracts/managed-exam';
+import { minimumMark, pointReport, PointPlansSchema, EXAM_MATERIAL_COUNT, EXAM_QUESTION_IMAGE_BYTES, ExamAttemptSchema, ExamDetailSchema, ExamEventsSchema, ExamSubmissionSchema, ExamTemplateSchema, ExamSlotSchema, type ExamUser } from '@solveflow/contracts/managed-exam';
 import { assignmentAccessSql, audit, conflict, event, forbidden, hash, isAdmin, one, rows, scope, tx, type Queryable } from './exam-store.js';
 import { incidentFrom, incidentJson } from './exam-review-state.js';
 import { unreadAnswerRevisions, unreadResolutions } from './exam-attention.js';
@@ -17,7 +17,7 @@ import { activityFrom, activityJson, navigateAttempt } from './exam-navigation.j
 import { expireExamAttempt, attemptTimingJson } from './exam-timing.js';
 import { templateJson } from './exam-catalog.js';
 import { currentSimulationVersion } from './exam-simulation.js';
-const settingsSchema = z.object({ mode: z.enum(['original', 'practice_simulation']), wrongCounts: z.array(z.number().int().nonnegative()) });
+const settingsSchema = z.object({ pointPlans:PointPlansSchema.optional(), mode: z.enum(['original', 'practice_simulation']), wrongCounts: z.array(z.number().int().nonnegative()) });
 const slotJson = `jsonb_build_object('id',q.id,'moduleId',q.module_id,'position',q.position,'ordinal',q.ordinal,'revision',coalesce(v.revision,0),'status',CASE WHEN h.id IS NOT NULL AND h.revision_id=q.current_revision_id AND h.source_run_id IS NOT DISTINCT FROM q.current_run_id THEN 'completed' ELSE coalesce(r.status,'empty') END,'completedOnce',q.completed_once_at IS NOT NULL,'deferred',q.deferred_at IS NOT NULL,'skipped',q.skipped_at IS NOT NULL,'runId',r.id,'reviewId',CASE WHEN h.revision_id=q.current_revision_id THEN h.id ELSE NULL END,'errorCode',r.error_code,'draft',CASE WHEN d.run_id IS NULL OR d.run_id IS DISTINCT FROM q.current_run_id OR r.finished_at IS NOT NULL THEN NULL ELSE jsonb_build_object('answer',d.answer_text,'selectedOptions',d.selected_options,'createdAt',d.created_at) END,'presentation',CASE WHEN h.id IS NOT NULL AND h.revision_id=q.current_revision_id THEN jsonb_build_object('answer',h.answer_text,'selectedOptions',h.selected_options,'simulated',false,'verified',false,'humanConfirmed',true,'notAppliedReason',NULL) WHEN p.id IS NULL THEN NULL ELSE jsonb_build_object('answer',p.answer_text,'selectedOptions',p.selected_options,'simulated',p.is_simulated,'verified',p.display_verified,'notAppliedReason',CASE WHEN q.student_id<>$2 THEN p.not_applied_reason END) END,'images',coalesce((SELECT jsonb_agg(jsonb_build_object('id',i.asset_id,'role',i.role) ORDER BY i.role DESC,i.position) FROM exam_app.revision_images i JOIN exam_app.media_assets a ON a.id=i.asset_id AND a.state='ready' WHERE i.revision_id=q.current_revision_id),'[]'::jsonb),'pendingMaterials',coalesce((SELECT jsonb_agg(jsonb_build_object('id',pm.asset_id) ORDER BY pm.position,pm.created_at) FROM exam_app.slot_pending_materials pm JOIN exam_app.media_assets ma ON ma.id=pm.asset_id AND ma.state='ready' WHERE pm.slot_id=q.id),'[]'::jsonb))`;
 export const slotFrom = `exam_app.question_slots q LEFT JOIN exam_app.question_revisions v ON v.id=q.current_revision_id LEFT JOIN exam_app.answer_runs r ON r.id=q.current_run_id LEFT JOIN exam_app.answer_presentations p ON p.id=q.published_presentation_id AND EXISTS(SELECT 1 FROM exam_app.answer_runs pr WHERE pr.id=p.source_run_id AND pr.revision_id=q.current_revision_id) LEFT JOIN exam_app.teacher_reviews h ON h.id=q.published_review_id LEFT JOIN exam_app.answer_drafts d ON d.slot_id=q.id AND d.student_id=q.student_id`;
 // Writers hold the attempt lock and timestamp the actual publication, not transaction start.
@@ -125,6 +125,23 @@ export async function snapshot(pool: pg.Pool, actor: ExamUser, attemptId: string
             // Staff-only simulation projection: physically omitted from student responses.
             const plans = await staffPlans(c, attemptId);
             value = { ...value, slots: value.slots.map(slot => ({ ...slot, ...plans.get(slot.id) })) };
+            if (value.modules.some(m=>m.responseKinds.some(k=>['essay','multipart','short-answer'].includes(k)))) {
+                const config=await one(c, PointPlansSchema, `SELECT coalesce(allocation->'pointPlans','[]'::jsonb) AS value
+                  FROM exam_app.answer_plans WHERE attempt_id=$1 AND state='frozen' ORDER BY version DESC LIMIT 1`,[attemptId]);
+                if (config.length) {
+                    const marks=await publishedPointMarks(c,attemptId);
+                    const byId=new Map(marks.map(row=>[row.id,row.marks]));
+                    const {slots,modules,exam}=value;
+                    value.pointReports=config.map(plan=>{
+                        const mod=modules.find(m=>m.code===plan.module);
+                        const scores=Array.from({length:plan.rows.length},(_,i)=>{
+                            const slot=slots.find(s=>s.moduleId===mod?.id && s.position===i+1);
+                            return slot && byId.get(slot.id);
+                        });
+                        return pointReport(plan,scores,minimumMark(exam));
+                    });
+                }
+            }
         }
         if (!options.answerValues) return value;
         const ids = value.slots.filter(slot => slot.presentation && !slot.presentation.humanConfirmed && !slot.presentation.simulated && !slot.presentation.selectedOptions?.length).map(slot => slot.id);
@@ -139,12 +156,34 @@ export async function snapshot(pool: pg.Pool, actor: ExamUser, attemptId: string
         })};
     }, true);
 }
+// The next question and the staff report must agree on which reviews still count.
+// A rewritten presentation is graded on its own text. Never count simulated choices.
+export async function publishedPointMarks(c:Queryable,attemptId:string,slotId?:string) {
+    return rows(c,z.object({id:z.uuid(),position:z.number().int().positive(),marks:z.unknown()}),
+        `SELECT jsonb_build_object('id',q.id,'position',q.position,'marks',o.outcome#>'{verification,marks}') AS value
+         FROM exam_app.question_slots q JOIN exam_app.answer_presentations p ON p.id=q.published_presentation_id
+         JOIN exam_app.answer_runs r ON r.id=p.source_run_id AND r.revision_id=q.current_revision_id AND r.id=q.current_run_id
+         JOIN exam_app.run_results o ON o.run_id=r.id
+         WHERE q.attempt_id=$1 AND q.published_review_id IS NULL
+         AND ($2::uuid IS NULL OR q.module_id=(SELECT module_id FROM exam_app.question_slots WHERE id=$2 AND attempt_id=$1))
+         AND (NOT p.is_simulated OR EXISTS (
+             SELECT 1 FROM exam_app.answer_plan_items pi
+             JOIN exam_app.answer_plans ap ON ap.id=pi.plan_id AND ap.state='frozen'
+             JOIN exam_app.attempt_modules m ON m.id=q.module_id
+             CROSS JOIN LATERAL jsonb_array_elements(ap.allocation->'pointPlans') AS plan(config)
+             WHERE pi.id=p.plan_item_id AND plan.config->>'module'=m.rules_snapshot->>'code'
+               AND plan.config ? 'rewriteTolerance'
+         ))
+         AND o.outcome#>>'{verification,verdict}' IN ('pass','fail') AND o.outcome#>'{verification,marks}' IS NOT NULL`,
+         [attemptId,slotId??null]);
+}
+
 export async function slotDetail(pool: pg.Pool, actor: ExamUser, slotId: string) {
     return tx(pool, async (c) => {
         const meta = await one(c, z.object({ attemptId: z.uuid(), studentId: z.uuid() }), `SELECT jsonb_build_object('attemptId',attempt_id,'studentId',student_id) AS value FROM exam_app.question_slots WHERE id=$1`, [slotId]);
         await scope(c, actor, await attemptAssignment(c, meta.attemptId));
         const value = await one(c, ExamDetailSchema, `SELECT jsonb_build_object('slot',${slotJson},'problem',o.outcome#>'{candidate,problem}','outcome',CASE WHEN p.is_simulated AND q.student_id=$2 THEN NULL
-            WHEN q.student_id=$2 THEN o.outcome #- '{candidate,difficulty}' #- '{candidate,plausibleWrongValues}' #- '{candidate,hasMultipleValidAnswers}'
+            WHEN q.student_id=$2 THEN o.outcome #- '{candidate,difficulty}' #- '{candidate,plausibleWrongValues}' #- '{candidate,hasMultipleValidAnswers}' #- '{verification,marks}' #- '{verification,feedback}'
             ELSE o.outcome END,'humanReviews',(SELECT coalesce(jsonb_agg(value ORDER BY created_at DESC),'[]'::jsonb) FROM (SELECT t.created_at,jsonb_build_object('id',t.id,'revision',rv.revision,'teacherName',tu.display_name,'answer',t.answer_text,'selectedOptions',t.selected_options,'note',t.note,'createdAt',t.created_at) AS value FROM exam_app.teacher_reviews t JOIN exam_app.users tu ON tu.id=t.actor_id JOIN exam_app.question_revisions rv ON rv.id=t.revision_id WHERE t.slot_id=q.id ORDER BY t.created_at DESC LIMIT 100) reviews),'revisions',(SELECT coalesce(jsonb_agg(value ORDER BY revision DESC),'[]'::jsonb) FROM (SELECT revision,jsonb_build_object('revision',revision,'reason',reason,'createdAt',created_at) AS value FROM exam_app.question_revisions WHERE slot_id=q.id ORDER BY revision DESC LIMIT 100) h)) AS value FROM ${slotFrom} LEFT JOIN LATERAL(SELECT res.outcome FROM exam_app.run_results res JOIN exam_app.answer_runs rr ON rr.id=res.run_id WHERE res.slot_id=q.id AND rr.revision_id=q.current_revision_id ORDER BY res.created_at DESC LIMIT 1) o ON true WHERE q.id=$1`, [slotId, actor.id]);
         const isStaffViewer = actor.id !== meta.studentId && actor.roles.some(r => r === 'admin' || r === 'manager' || r === 'support');
         if (!isStaffViewer) return value;

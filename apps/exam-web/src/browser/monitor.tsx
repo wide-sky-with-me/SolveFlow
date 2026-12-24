@@ -1,5 +1,6 @@
 import { verificationIssueText } from '@solveflow/contracts/agent';
 import { newRequestId } from './request-id.js';
+import { GradeDetails, WrittenResults } from './written-results.js';
 import { ExamClock, EndExamButton } from './exam-clock.js';
 // Decision: .agents/notes/implemented/architecture/2026-11-03-teacher-question-actions.md
 // Decision: .agents/notes/implemented/architecture/2026-11-03-exam-answer-presentation.md
@@ -8,7 +9,7 @@ import { ExamClock, EndExamButton } from './exam-clock.js';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { z } from 'zod';
 import { MAX_ANSWER_CHARACTERS } from '@solveflow/contracts/agent';
-import { difficultyScore, type SimulationDecision, ExamDetailSchema, ExamForceLogoutResultSchema, formatExamChoiceAnswer, type ExamAttempt, type ExamSlot } from '@solveflow/contracts/managed-exam';
+import { renderWrittenAnswer, difficultyScore, type SimulationDecision, ExamDetailSchema, ExamForceLogoutResultSchema, formatExamChoiceAnswer, type ExamAttempt, type ExamSlot } from '@solveflow/contracts/managed-exam';
 import { overviewClass, overviewState, slotState } from './slot-state.js';
 import { SlotAnswerValue, SlotStateLegend } from './section-answers.js';
 import { RichText } from './rich-text.js';
@@ -173,7 +174,7 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
         const choices = problem?.optionsComplete !== false && problem?.options?.length && ['single-choice', 'multiple-choice'].includes(problem.response?.type ?? 'single-choice')
             ? {options: problem.options.map(option => ({label:option.label,text:option.text})), multiple:problem.response?.type === 'multiple-choice'} : null;
         const options = choices ? (detail.slot.presentation?.selectedOptions ?? (candidate?.kind === 'answer' ? candidate.selectedOptions ?? [] : [])).filter(label => choices.options.some(option => option.label === label)) : [];
-        const answer = choices ? formatExamChoiceAnswer(choices.options, options) ?? '' : detail.slot.presentation?.answer ?? (candidate?.kind === 'answer' ? candidate.answer : '');
+        const answer = choices ? formatExamChoiceAnswer(choices.options, options) ?? '' : detail.slot.presentation?.answer ?? (candidate?.kind === 'answer' ? renderWrittenAnswer(candidate) : '');
         setDraft({slotId:detail.slot.id,revision:detail.slot.revision,runId:detail.slot.runId,reviewId:detail.slot.reviewId,requestId:newRequestId(),answer,originalAnswer:answer,note:'',options,choices});
     }
     function chooseOption(label: string, checked: boolean) {
@@ -225,6 +226,7 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
           <div className="section-head"><span>{currentSlot ? "学生位置：" + currentModule?.title + " · 第" + currentSlot.position + "题" : attempt.title}</span>{currentSlot && <button className="quiet" disabled={busy||editing} onClick={() => locateQuestion(currentSlot.id)}>定位当前题</button>}</div>
           <div className="monitor-counts">{[["已答", attempt.slots.filter(s => s.presentation).length], ["未拍", attempt.slots.filter(s => !s.revision).length], ["跳过", attempt.slots.filter(s => slotState(s).tone === 'skipped').length]].map(([label, count]) => <span key={label}>{label}<strong>{count}</strong></span>)}</div>
         </div>
+        {attempt.simulation && <WrittenResults attempt={attempt}/>}
         {attempt.simulation && plannedSimSlots.length > 0 && <section className="simulation-summary" aria-label="控分落实情况">
           <div className="simulation-summary-head">
             <div className="simulation-summary-counts">
@@ -304,6 +306,7 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
             {problem && <QuestionContent problem={problem} selectedOptions={mode === 'manual' && draft?.choices ? draft.options : shownAnswer?.selectedOptions ?? []}/>}
           </section>
           <section className="review-response" aria-label="答案与处理">
+            {attempt && detail.outcome?.status==='completed' && !detail.slot.presentation?.humanConfirmed && <GradeDetails exam={attempt.exam} review={detail.outcome.verification}/>}
             {attempt?.simulation && <SimulationBasis slot={detail.slot}/>}
             {detail.slot.presentation && <div className="review-current-answer"><div className="section-head"><h3>学生当前答案</h3><span className="badge">{detail.slot.presentation.humanConfirmed ? '老师已确认' : detail.slot.presentation.simulated ? '错题模拟' : detail.slot.presentation.verified ? 'AI 已核验' : '待核验'}</span></div><AnswerSummary answer={shownAnswer ?? detail.slot.presentation} options={problem?.options}/>{detail.slot.presentation.simulated && detail.slot.originalSelectedOptions?.length && <p className="simulation-diff-line">AI 原选 {detail.slot.originalSelectedOptions.join('/')} → 学生展示 {detail.slot.presentation.selectedOptions?.join('/') ?? detail.slot.presentation.answer}</p>}{detail.slot.presentation.simulated && !detail.slot.originalSelectedOptions?.length && detail.slot.originalResponseValue && <p className="simulation-diff-line">AI 原值 {detail.slot.originalResponseValue} → 学生展示 {detail.slot.presentation.answer}</p>}{detail.slot.presentation.notAppliedReason && <p className="simulation-not-applied" role="status">控分未生效：{detail.slot.presentation.notAppliedReason}</p>}</div>}
             {editing && <p className="muted review-draft-note">有未提交内容，保存或取消后可切换题目。</p>}
@@ -335,7 +338,7 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
             {reviewDirty && <button className="quiet" disabled={busy} onClick={()=>setDraft(null)}>放弃手动草稿</button>}
             {messageDirty && <button className="quiet" disabled={busy} onClick={()=>setMessageDraft(null)}>放弃消息草稿</button>}
             {detail.outcome?.status === 'completed' && detail.outcome.verification && <details open={!!issue}><summary>AI 核验意见</summary>{detail.outcome.verification.issues.map((i, n) => <p key={n}>{verificationIssueText(i)}</p>)}<span className="badge">{detail.outcome.verification.verdict === 'pass' ? '通过' : detail.outcome.verification.verdict === 'fail' ? '未通过' : '无法确认'}</span></details>}
-            {candidate?.kind === 'answer' && <details><summary>AI 原始答案</summary><RichText text={candidate.answer}/></details>}
+            {candidate?.kind === 'answer' && <details><summary>AI 原始答案</summary><RichText text={renderWrittenAnswer(candidate)}/></details>}
             <details><summary>版本与人工处理记录</summary>{detail.humanReviews.map(r => <article className="record-row" key={r.id}><strong>{r.teacherName} · 人工确认 · 第{r.revision}版</strong><RichText text={r.answer}/><p>{r.note}</p><time>{new Date(r.createdAt).toLocaleString()}</time></article>)}{detail.revisions.map(v => <p key={v.revision}>第{v.revision}版 · {new Date(v.createdAt).toLocaleString()}</p>)}</details>
             </div>
           </section>

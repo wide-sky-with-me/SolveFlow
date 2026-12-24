@@ -1,9 +1,72 @@
 import { describe, expect, it } from 'vitest';
-import { buildExamSolverMessage, createWakeup } from './worker.js';
+import { rewriteInstructions, assessmentFor, buildExamSolverMessage, createWakeup } from './worker.js';
 
 describe('buildExamSolverMessage', () => {
     const mathModule = { code: 'math', title: '数学一', sectionCode: 'math', subject: 'math' as const, questionCount: 22, durationSeconds: null, responseKinds: ['single-choice' as const, 'numeric' as const], calculator: 'allowed' as const, promptChoices: null, wordLimit: null };
     const rwModule = { code: 'rw', title: '阅读一', sectionCode: 'reading', subject: 'english' as const, questionCount: 27, durationSeconds: null, responseKinds: ['single-choice' as const], calculator: 'unspecified' as const, promptChoices: null, wordLimit: null };
+
+    it('passes only the current rubric to independent review and separates writing families', () => {
+        const task = {purpose:'solve' as const,planAction:'original' as const,exam:'ap' as const,module:{
+            ...mathModule,responseKinds:['short-answer' as const,'multipart' as const],
+        },position:2,pointPlans:[{module:'math',target:1,rows:['A3','A2 | private guidance']}]};
+        expect(assessmentFor(task)).toEqual({assessment:{scheme:'ap-frq',rule:'A2 | private guidance'}});
+        expect(buildExamSolverMessage(task)).not.toContain('private guidance');
+        expect(assessmentFor({...task,module:mathModule})).toEqual({});
+        const module={...rwModule,responseKinds:['essay' as const]};
+        for (const [exam,rule] of [['ap','Thesis1 Evidence4 Depth1'],['act','Ideas12 Support12 Organization12 Language12'],
+            ['sat','Reading4 Analysis4 Writing4'],['tara',undefined]] as const) {
+            expect(assessmentFor({...task,exam,module})).toEqual({assessment:{scheme:exam==='ap'?'ap-english':exam,rule}});
+        }
+    });
+
+    it('keeps target bands out of the independent review, including a later recheck',()=>{
+        const module={...rwModule,code:'writing',questionCount:1,responseKinds:['essay' as const]};
+        const pointPlans=[{module:'writing',rewriteTolerance:0,target:{actScore:9},rows:['Ideas12 Support12 Organization12 Language12']}];
+        const task={module,pointPlans,position:1,exam:'act' as const,purpose:'solve' as const,planAction:'original' as const};
+        expect(rewriteInstructions(task,[])).toContain('Ideas 5/6');
+        expect(rewriteInstructions(task,[])).toContain('Support 4/6');
+        expect(rewriteInstructions({...task,purpose:'verify'},[])).toBeUndefined();
+        expect(buildExamSolverMessage(task)).toBe(buildExamSolverMessage({...task,pointPlans:[]}));
+        expect(assessmentFor(task)).toEqual(assessmentFor({...task,pointPlans:[]}));
+        const ap={...task,exam:'ap' as const,pointPlans:[{module:'writing',target:2,rows:['Thesis1 Evidence4 Depth1'],rewriteTolerance:0}]};
+        expect(rewriteInstructions(ap,[])).toContain('Evidence 3/4');
+        expect(rewriteInstructions({...ap,pointPlans:[]},[])).toBeUndefined();
+        const frq={...ap,module:{...mathModule,responseKinds:['short-answer' as const],questionCount:2},position:2,
+            pointPlans:[{module:'math',target:2,rows:['A2','B3 | 定义、计算与单位'],rewriteTolerance:0}]};
+        expect(rewriteInstructions(frq,[[{label:'A',earned:1,max:2,note:'有结论'}]])).toContain('B 2/3');
+        expect(rewriteInstructions(frq,[])).toContain('定义、计算与单位');
+    });
+
+    it('limits elaboration by ACT and SAT dimension only in the rewrite request',()=>{
+        const module={...rwModule,code:'writing',questionCount:1,responseKinds:['essay' as const]};
+        const task={module,position:1,purpose:'solve' as const,planAction:'original' as const};
+        const act=(actScore:number)=>({...task,exam:'act' as const,pointPlans:[{
+            module:'writing',target:{actScore},rows:['Ideas12 Support12 Organization12 Language12'],rewriteTolerance:1,
+        }]});
+        expect(rewriteInstructions(act(6),[])).toContain('只给一个笼统理由');
+        const mixed=rewriteInstructions(act(7),[]);
+        expect(mixed).toContain('Ideas 4/6');
+        expect(mixed).toContain('只给一个笼统理由');
+        expect(mixed).toContain('清楚分段');
+        expect(rewriteInstructions(act(10),[])).not.toContain('只给一个笼统理由');
+        const sat=(satScores:[number,number,number])=>({...task,exam:'sat' as const,pointPlans:[{
+            module:'writing',target:{satScores},rows:['Reading4 Analysis4 Writing4'],rewriteTolerance:0,
+        }]});
+        const low=sat([2,2,2]),mid=sat([3,2,3]),high=sat([4,3,4]);
+        expect(rewriteInstructions(low,[])).toContain('只点出话题');
+        expect(rewriteInstructions(mid,[])).toContain('只转述一个细节');
+        expect(rewriteInstructions(high,[])).toContain('只解释一种手法');
+        expect(buildExamSolverMessage(low)).toEqual(buildExamSolverMessage(high));
+        expect(assessmentFor(mid)).toEqual(assessmentFor(low));
+    });
+
+    it('selects the matching AP essay task only for ordered AP English templates', () => {
+        const module={...rwModule,code:'writing',questionCount:3,title:'Synthesis / Rhetorical Analysis / Argument',responseKinds:['essay' as const]};
+        const task={purpose:'solve' as const,planAction:'original' as const,exam:'ap' as const,module};
+        expect([1,2,3].map(position=>assessmentFor({...task,position}).assessment?.apTask)).toEqual(['synthesis','rhetoric','argument']);
+        expect(assessmentFor({...task,module:{...module,title:'Custom'},position:1}).assessment?.apTask).toBeUndefined();
+        expect(buildExamSolverMessage(task)).not.toContain('borderline');
+    });
 
     it('anchors minimum knowledge separately from solving steps without changing frozen prompts', () => {
         const task = { purpose: 'solve' as const, planAction: 'original' as const, module: mathModule, simulationModule: true, exam: 'tmua' as const };

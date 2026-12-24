@@ -15,8 +15,8 @@ function sameMaterial(detail: Detail, slot: ExamSlot) {
 
 // Decision: .agents/notes/implemented/architecture/2026-11-05-student-manual-navigation.md
 // Decision: .agents/notes/implemented/architecture/2026-11-07-early-answer-publish.md
-export function StudentAnswer({ slot, onSync, onSupplement, supplementDisabled = false }: {
-    slot: ExamSlot; onSync: () => Promise<unknown>; onSupplement?: () => void; supplementDisabled?: boolean;
+export function StudentAnswer({ slot, openedDetail, onSync, onSupplement, supplementDisabled = false }: {
+    slot: ExamSlot; openedDetail?: Detail | null; onSync: () => Promise<unknown>; onSupplement?: () => void; supplementDisabled?: boolean;
 }) {
     const active = activeStatuses.has(slot.status), answer = slot.presentation;
     // The solver answer is shown while the verifier still runs; the badge keeps it honest.
@@ -28,8 +28,18 @@ export function StudentAnswer({ slot, onSync, onSupplement, supplementDisabled =
     const [expanded, setExpanded] = useState(false);
     const showEvidence = !!slot.revision && !active && ['completed', 'needs_clarification'].includes(slot.status) && !answer?.humanConfirmed;
     const needsDetail = expanded || !!shown?.selectedOptions?.length || showEvidence;
+    const detail = resource.key === key && resource.detail && sameMaterial(resource.detail, slot) ? resource.detail : null;
+    // The resolution dialog can receive a verified answer ahead of its snapshot.
+    // Reuse it only when the current slot has caught up with that exact presentation.
+    const shared = openedDetail && answer && !active && sameMaterial(openedDetail, slot) &&
+        openedDetail.slot.status === slot.status && JSON.stringify(openedDetail.slot.presentation) === JSON.stringify(answer)
+        ? openedDetail : null;
     useEffect(() => {
-        if (!needsDetail || !slot.revision || active && !shown) return;
+        if (shared && detail !== shared) {
+            setResource({ key, detail: shared, error: '' });
+            return;
+        }
+        if (detail || !needsDetail || !slot.revision || active && !shown) return;
         const controller = new AbortController();
         void api('/slots/' + slot.id, ExamDetailSchema, { signal: controller.signal }).then(detail => {
             if (controller.signal.aborted) return;
@@ -40,8 +50,7 @@ export function StudentAnswer({ slot, onSync, onSupplement, supplementDisabled =
         });
         return () => controller.abort();
         // Share the current version's detail between the choice preview and disclosure; polling/expanding must not refetch it.
-    }, [key, retry, onSync, needsDetail]);
-    const detail = resource.key === key && resource.detail && sameMaterial(resource.detail, slot) ? resource.detail : null;
+    }, [key, retry, onSync, needsDetail, shared, detail]);
     const error = resource.key === key ? resource.error : '';
     return <section className="current-answer answer-card" aria-label={'第' + slot.position + '题答案'}>
       <div className="section-head"><h3>第{slot.position}题答案</h3>{active ? <span className="badge blue" role="status">{statusLabels[slot.status]}</span> : answer && !answer.simulated && <span className={'badge ' + (answer.verified ? 'green' : '')}>{answer.humanConfirmed ? '老师已确认' : answer.verified ? 'AI 已核验' : '待核验'}</span>}</div>

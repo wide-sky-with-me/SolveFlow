@@ -1,14 +1,16 @@
 // Decision: .agents/notes/implemented/architecture/2026-10-09-batch-dispatch-and-verification.md
 // Decision: .agents/notes/implemented/architecture/2026-10-08-answer-checkpoint-queues.md
 // Decision: .agents/notes/implemented/agent/2026-11-18-brief-act-and-403-takeover.md
-import { AgentErrorCodeSchema, PhaseResultSchema, SolveOutcomeSchema, SolverInputSchema, makeSafeAgentError, policyRefusal,
+import { AgentErrorCodeSchema, PhaseResultSchema, SolveOutcomeSchema, SolverInputSchema, makeSafeAgentError, policyRefusal, sameWrittenAnswer,
   parseCandidateWithEvidence, parseCandidateForExam, parseVerificationForCandidate, assessVerificationCoverage, type AgentInput, type SolverInput,
   type SolveOutcome, type AnswerCandidate, type Verification, type PublicAgentEvent, type AgentErrorCode } from "@solveflow/contracts/agent";
 import { RunBudget } from "../policy/run-budget.js";
 
 export type PhaseExecutor = (input: AgentInput, budget: RunBudget, signal: AbortSignal) => Promise<unknown>;
 export type SolveRecovery = { execute: PhaseExecutor; prefer?: boolean };
-export type SolveLifecycle = { candidate: (candidate: AnswerCandidate) => Promise<void>; verification: () => Promise<() => Promise<void>> };
+export type SolveLifecycle = {
+  rewrite?: (source: AnswerCandidate) => Promise<string>;
+  candidate: (candidate: AnswerCandidate) => Promise<void>; verification: () => Promise<() => Promise<void>> };
 const recoverable = new Set<AgentErrorCode>(['MODEL_TIMEOUT', 'MODEL_OUTPUT_INVALID', 'MODEL_UNAVAILABLE', 'MODEL_RATE_LIMITED']);
 const recoverableVerification = new Set<AgentErrorCode>([...recoverable, 'VERIFIER_LIMIT']);
 export class SolvePhaseError extends Error {
@@ -29,7 +31,7 @@ export function publicFailure(error: unknown): AgentErrorCode {
 export async function solve(inputValue: unknown, execute: PhaseExecutor, budget: RunBudget, signal: AbortSignal,
   onEvent: (event: PublicAgentEvent) => void = () => {}, recovery?: SolveRecovery, lifecycle?: SolveLifecycle): Promise<SolveOutcome> {
   const parsed = SolverInputSchema.safeParse(inputValue);
-  if (!parsed.success || parsed.data.revision) throw new Error("INVALID_INITIAL_SOLVE_INPUT");
+  if (!parsed.success || parsed.data.revision || parsed.data.practiceRewrite) throw new Error("INVALID_INITIAL_SOLVE_INPUT");
   const { verificationTarget, ...original } = parsed.data;
   const emit = (status: "solving" | "verifying" | "revising") => onEvent({ schemaVersion: 1, type: "run.status", runId: original.identity.runId, status });
   let recoveryUsed = false;
@@ -70,7 +72,7 @@ export async function solve(inputValue: unknown, execute: PhaseExecutor, budget:
       let verification;
       try { verification = parseVerificationForCandidate(checked.verification, candidate); } catch { throw new SolvePhaseError("MODEL_OUTPUT_INVALID"); }
       if (verification.verdict === 'pass' && !verification.checked.includes('transcription')) throw new SolvePhaseError('MODEL_OUTPUT_INVALID');
-      verification = assessVerificationCoverage(verification, candidate, original.exam);
+      verification = assessVerificationCoverage(verification, candidate, original.exam, original.assessment);
       if (verification.issues.some(issue => issue.code === 'POLICY_VIOLATION')) return SolveOutcomeSchema.parse({ schemaVersion: 1, status: 'needs_clarification', candidate: policyRefusal(), verified: false });
       return SolveOutcomeSchema.parse({ schemaVersion: 1, status: 'completed', candidate, verified: verification.verdict === 'pass', verification, warning: null });
     }
@@ -94,10 +96,24 @@ export async function solve(inputValue: unknown, execute: PhaseExecutor, budget:
         candidate = parseCandidateForExam(parseCandidateWithEvidence(reconsidered.candidate, original.evidence), original.exam);
       }
       if (candidate.kind === "clarification") return SolveOutcomeSchema.parse({ schemaVersion: 1, status: "needs_clarification", candidate: candidate.refusalReason ? policyRefusal(candidate.refusalReason) : candidate, verified: false });
+      // Decision: .agents/notes/implemented/architecture/2026-12-22-rewrite.md
+      // The reference must never be a checkpoint, a fall-back answer or verifier input.
+      if (revision === 0 && lifecycle?.rewrite) {
+        const instructions = await lifecycle.rewrite(candidate);
+        request = SolverInputSchema.parse({ ...original, practiceRewrite: {source: candidate, instructions} });
+        budget.assertActive(signal);
+        emit('revising');
+        const rewritten = await run(request);
+        if (rewritten.role !== 'solver') throw new SolvePhaseError("MODEL_OUTPUT_INVALID");
+        try { candidate = parseCandidateForExam(parseCandidateWithEvidence(rewritten.candidate, original.evidence), original.exam); }
+        catch { throw new SolvePhaseError("MODEL_OUTPUT_INVALID"); }
+        if (candidate.kind !== 'answer') throw new SolvePhaseError("MODEL_OUTPUT_INVALID");
+      }
+      if (request.practiceRewrite && sameWrittenAnswer(candidate,request.practiceRewrite.source)) throw new SolvePhaseError("MODEL_OUTPUT_INVALID");
       availableAnswer = candidate;
       availableVerification = null;
-      if (original.verificationMode === "manual" && !recoveryUsed) return SolveOutcomeSchema.parse({ schemaVersion: 1, status: "completed", candidate, verified: false, verification: null, warning: null, verificationStatus: "not_requested" });
-      await lifecycle?.candidate(candidate);
+      if (original.verificationMode === "manual" && !lifecycle?.rewrite && !recoveryUsed) return SolveOutcomeSchema.parse({ schemaVersion: 1, status: "completed", candidate, verified: false, verification: null, warning: null, verificationStatus: "not_requested" });
+      if (!lifecycle?.rewrite) await lifecycle?.candidate(candidate);
       budget.assertActive(signal);
       if (lifecycle && !releaseVerification) releaseVerification = await lifecycle.verification();
       budget.assertActive(signal);
@@ -109,7 +125,7 @@ export async function solve(inputValue: unknown, execute: PhaseExecutor, budget:
         try {
           verification = parseVerificationForCandidate(checked.verification, candidate);
           if (verification.verdict === "pass" && !verification.checked.includes("transcription")) throw new Error("ORIGINAL_IMAGE_NOT_CHECKED");
-          verification = assessVerificationCoverage(verification, candidate, original.exam);
+          verification = assessVerificationCoverage(verification, candidate, original.exam, original.assessment);
         }
         catch { throw new SolvePhaseError("MODEL_OUTPUT_INVALID"); }
       } catch (error) {
@@ -128,7 +144,7 @@ export async function solve(inputValue: unknown, execute: PhaseExecutor, budget:
       availableVerification = verification;
       if (verification.verdict !== "fail" || revision === 1 || recoveryUsed) return SolveOutcomeSchema.parse({ schemaVersion: 1, status: "completed", candidate,
         verified: verification.verdict === "pass", verification, warning: null });
-      request = { ...original, revision: { candidate, issues: verification.issues } };
+      request = { ...request, revision: { candidate, issues: verification.issues } };
     }
     throw new Error("UNREACHABLE_STAGE");
   } catch (error) {

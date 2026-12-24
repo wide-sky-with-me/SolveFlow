@@ -137,7 +137,7 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
     it('keeps legacy migrations intact and resume does not duplicate slots', async () => {
         expect((await startAttempt(pool(), student, assignmentId)).id).toBe(attemptId);
         expect((await snapshot(pool(), student, attemptId)).slots).toHaveLength(5);
-        expect((await pool().query('SELECT count(*) FROM solveflow_migrations')).rows[0]?.count).toBe('17');
+        expect((await pool().query('SELECT count(*) FROM solveflow_migrations')).rows[0]?.count).toBe('19');
         expect((await pool().query('SELECT simulation_version FROM exam_app.answer_plans WHERE attempt_id=$1', [attemptId])).rows).toEqual([{ simulation_version: 1 }]);
         expect((await pool().query('SELECT e.id,e.title,s.event_id FROM exam_app.exam_sittings s JOIN exam_app.exam_events e ON e.id=s.event_id WHERE s.id=$1', [sittingId])).rows[0]).toMatchObject({ id: sittingId, event_id: sittingId, title: '合成考试' });
         expect((await pool().query('SELECT count(*) FROM solveflow_migrations WHERE version<=7')).rows[0]?.count).toBe('7');

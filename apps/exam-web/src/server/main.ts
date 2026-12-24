@@ -141,7 +141,7 @@ async function main() {
     finally {
         controller.abort();
         cleanup?.();
-        practice?.close();
+        await practice?.close();
         cache?.close();
         storage.close();
         await database.close();

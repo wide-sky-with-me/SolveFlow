@@ -4,7 +4,7 @@ import { availableAssignment, assignmentJson, progressJson, userScope } from './
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
-import { ExamProgressSchema, ExamAssignmentCreateSchema, ExamAssignmentSchema, ExamSittingCreateSchema, ExamSittingSchema, ExamTemplateCreateSchema, ExamTemplateSchema, ExamUserCreateSchema, ExamUserSchema, ExamUserUpdateSchema, type ExamUser } from '@solveflow/contracts/managed-exam';
+import { pointKind, maxPoints, maxLoss, writingRule, type ExamTemplate, type PointPlan, ExamProgressSchema, ExamAssignmentCreateSchema, ExamAssignmentSchema, ExamSittingCreateSchema, ExamSittingSchema, ExamTemplateCreateSchema, ExamTemplateSchema, ExamUserCreateSchema, ExamUserSchema, ExamUserUpdateSchema, type ExamUser } from '@solveflow/contracts/managed-exam';
 import { audit, conflict, forbidden, hash, isAdmin, lockActor, one, requireManager, rows, tx, userById, userJson, type Queryable } from './exam-store.js';
 export const templateJson = `jsonb_build_object('id',t.id,'code',t.code,'title',t.title,'exam',t.exam_type,'version',t.version,'reference',t.rules->'reference','modules',(SELECT jsonb_agg((m.rules || jsonb_build_object('code',m.code,'title',m.title,'sectionCode',m.section_code,'questionCount',m.question_count,'durationSeconds',m.duration_seconds)) ORDER BY m.position) FROM exam_app.template_modules m WHERE m.template_id=t.id))`;
 export async function templates(pool: pg.Pool) { return rows(pool, ExamTemplateSchema, `SELECT ${templateJson} AS value FROM exam_app.exam_templates t WHERE state='published' ORDER BY t.title,t.version DESC LIMIT 100`); }
@@ -66,6 +66,27 @@ export async function createSitting(pool: pg.Pool, actor: ExamUser, raw: unknown
     return tx(pool, async c => { await lockActor(c,actor); return insertSitting(c,actor,raw); });
 }
 export async function sittings(pool: pg.Pool, actor: ExamUser) { requireManager(actor); return rows(pool, ExamSittingSchema, `SELECT jsonb_build_object('id',id,'templateId',template_id,'title',title,'opensAt',opens_at,'closesAt',closes_at,'state',state) AS value FROM exam_app.exam_sittings WHERE archived_at IS NULL AND ($1::boolean OR manager_id=$2) ORDER BY opens_at DESC LIMIT 200`, [isAdmin(actor), actor.id]); }
+export function checkPointPlans(template: ExamTemplate, settings: {
+    mode:string; wrongCounts:number[]; pointPlans?:PointPlan[] | undefined;
+}) {
+    for (const plan of settings.pointPlans ?? []) {
+        const i=template.modules.findIndex(m=>m.code===plan.module);
+        const mod=template.modules[i];
+        if (!mod || settings.mode!=='practice_simulation' || settings.wrongCounts[i]!==0)
+            throw conflict('分值模拟仅用于独立的主观题模块，不能同时设置错题数。');
+        const kind=pointKind(template.exam,mod);
+        const max=maxPoints(plan.rows);
+        if (plan.rewriteTolerance!==undefined && ((template.exam!=='ap' && typeof plan.target==='number') ||
+            plan.rewriteTolerance>(kind==='sat'?3:kind==='act'?10:max)))
+            throw conflict('请按考试设置改写目标及允许偏差，ACT 和 SAT 须使用单篇写作目标。');
+        if (!kind || kind==='tara' || plan.rows.length!==mod.questionCount ||
+            (kind!=='ap-frq' && plan.rows.some(row=>row!==writingRule(template.exam))) ||
+            max>300 || (typeof plan.target==='number' ? plan.target>maxLoss(template.exam,plan.rows)
+                : kind!==('actScore' in plan.target?'act':'sat')))
+            throw conflict('请逐题确认评分标准，模块上限300分，目标失分不能超过可扣分值。');
+    }
+}
+
 /** Internal transaction helper; callers must requireManager and lockActor first. */
 export async function insertAssignment(c: pg.PoolClient, actor: ExamUser, raw: unknown) {
     const input = ExamAssignmentCreateSchema.parse(raw);
@@ -77,6 +98,7 @@ export async function insertAssignment(c: pg.PoolClient, actor: ExamUser, raw: u
     if (!isAdmin(actor) && !await one(c, z.boolean(), `SELECT EXISTS(SELECT 1 FROM exam_app.users u WHERE u.id=$1 AND (u.created_by=$2 OR EXISTS(SELECT 1 FROM exam_app.exam_assignments a JOIN exam_app.exam_sittings s ON s.id=a.sitting_id WHERE a.student_id=u.id AND s.manager_id=$2))) AS value`, [student.id, actor.id]))
         throw forbidden();
     const template = await one(c, ExamTemplateSchema, `SELECT ${templateJson} AS value FROM exam_app.exam_templates t WHERE id=$1`, [sitting.templateId]);
+    checkPointPlans(template,input);
     if (input.mode === 'original' && input.wrongCounts.some(Boolean))
         throw conflict('正常答题模式不能设置模拟错题。');
     if (input.mode === 'practice_simulation' && (input.wrongCounts.length !== template.modules.length || input.wrongCounts.some((n, i) => n > (template.modules[i]?.questionCount ?? 0))))
@@ -88,8 +110,8 @@ export async function insertAssignment(c: pg.PoolClient, actor: ExamUser, raw: u
             throw conflict('技术支持身份无效。');
     }
     const id = randomUUID();
-    await c.query(`INSERT INTO exam_app.exam_assignments(id,sitting_id,student_id,opens_at,closes_at,state,settings_snapshot,created_by) VALUES($1,$2,$3,$4,$5,'assigned',$6,$7)`, [id, input.sittingId, input.studentId, sitting.opensAt, sitting.closesAt, JSON.stringify({ mode: input.mode, wrongCounts: input.wrongCounts }), actor.id]);
-    await c.query(`INSERT INTO exam_app.delivery_policies(id,assignment_id,version,mode,targets,constraints,state,created_by,approved_by) VALUES($1,$2,1,$3,$4,'{}','approved',$5,$5)`, [randomUUID(), id, input.mode, JSON.stringify({ wrongCounts: input.wrongCounts }), actor.id]);
+    await c.query(`INSERT INTO exam_app.exam_assignments(id,sitting_id,student_id,opens_at,closes_at,state,settings_snapshot,created_by) VALUES($1,$2,$3,$4,$5,'assigned',$6,$7)`, [id, input.sittingId, input.studentId, sitting.opensAt, sitting.closesAt, JSON.stringify({ mode: input.mode, wrongCounts: input.wrongCounts, pointPlans: input.pointPlans }), actor.id]);
+    await c.query(`INSERT INTO exam_app.delivery_policies(id,assignment_id,version,mode,targets,constraints,state,created_by,approved_by) VALUES($1,$2,1,$3,$4,'{}','approved',$5,$5)`, [randomUUID(), id, input.mode, JSON.stringify({ wrongCounts: input.wrongCounts, pointPlans: input.pointPlans }), actor.id]);
     for (const staffId of new Set(input.supportIds))
         await c.query('INSERT INTO exam_app.staff_assignments(assignment_id,staff_id,granted_by) VALUES($1,$2,$3)', [id, staffId, actor.id]);
     await audit(c, actor.id, 'assignment.create', id);

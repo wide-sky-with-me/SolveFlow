@@ -57,9 +57,9 @@ Chrome须安装到`/usr/bin/google-chrome`；`SOLVEFLOW_TEST_CHROME`仅部分夹
 
 ## 计时升级与回退
 
-应用与 bootstrap 缺[迁移](../../packages/db/src/migrate.ts)时报 `EXAM_MIGRATION_REQUIRED`。读卷依赖[共享材料表](../../packages/db/migrations/0014_exam_shared_materials.sql)。[迁移 17](../../packages/db/migrations/0017_exam_simulation_v3.sql)保留旧计划，新入场启用[第三版策略](../subsystems/managed-exam-simulation.md)。停写、排空、备份后运行 migrate，再同步更新 API、worker、events 和前端。禁用 reset/drop，保留不限时数据的 NULL 截止时间。
+应用与 bootstrap 缺[迁移](../../packages/db/src/migrate.ts)时报 `EXAM_MIGRATION_REQUIRED`。读卷依赖[共享材料表](../../packages/db/migrations/0014_exam_shared_materials.sql)。[迁移 17](../../packages/db/migrations/0017_exam_simulation_v3.sql)仅更新[新计划策略](../subsystems/managed-exam-simulation.md)，[迁移 18](../../packages/db/migrations/0018_exam_rewrite.sql)增加[内部原稿](../subsystems/managed-exam-writing.md)，[迁移 19](../../packages/db/migrations/0019_practice_records.sql)增加[临时答题记录](../subsystems/temporary-photo-practice.md)。停写、排空、备份后运行 migrate，再同步更新 API、worker、events 和前端。禁用 reset/drop，保留不限时数据的 NULL 截止时间。
 
-迁移9新增校验期草稿和答案变更通知；迁移10新增独立教师消息；迁移11把每条原考试包装为同名父场次，不合并同名记录、不改变原考试或分配ID。升级后检查旧学生记录、成员汇总及两级改名。旧接口新增考试仍自动建立默认父场次；回退应用会失去新分层及消息界面，数据库增量表应保留，不反向删除。失败保留备份与卷，在隔离库验证恢复。
+迁移 9 加入草稿和改答通知，10 加入教师消息，11 为每场考试建同名父场次，保留同名记录及考试、分配 ID。升级后检查旧学生记录、成员汇总及两级改名。旧接口建考自动创建父场次。回退应用会失去分层及消息界面，须保留增量表。失败保留备份与卷，在隔离库验证恢复。
 
 ## 容器入口
 

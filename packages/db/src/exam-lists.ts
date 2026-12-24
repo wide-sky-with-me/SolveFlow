@@ -1,6 +1,7 @@
 // Decision: .agents/notes/implemented/architecture/2026-11-07-archived-exam-visibility.md
 // Decision: .agents/notes/implemented/architecture/2026-11-04-managed-list-pagination.md
 import type pg from 'pg';
+import { PracticePageSchema } from '@solveflow/contracts/exam-practice';
 import { z } from 'zod';
 import {
     ExamAssignmentPageQuerySchema, ExamAssignmentPageSchema, ExamAssignmentSchema,
@@ -41,6 +42,18 @@ async function readPage<T extends z.ZodType>(pool: pg.Pool, schema: T, input: Ex
         const selected=input.selectedId ? (await rows(c,z.unknown(),`SELECT ${query.select} AS value FROM ${query.from} WHERE (${query.where}) AND ${query.id}=$${query.values.length+1} LIMIT 1`,[...query.values,input.selectedId]))[0]??null : null;
         return schema.parse({items,total,page,pageSize:input.pageSize,selected,...(extra?await extra(c):{})});
     },true);
+}
+
+export async function practicePage(pool:pg.Pool, actor:ExamUser, raw:unknown) {
+    if (!isAdmin(actor)) throw forbidden();
+    return readPage(pool, PracticePageSchema, ExamPageQuerySchema.parse(raw), {
+        from:'exam_app.practice_records r JOIN exam_app.users u ON u.id=r.student_id',
+        select:`jsonb_build_object('id',r.id,'username',u.username,'displayName',u.display_name,
+          'exam',r.exam,'createdAt',r.created_at,'verdict',r.verdict,'calls',r.calls,
+          'status',CASE WHEN r.status='running' AND r.created_at < now()-interval '7 minutes'
+                        THEN 'interrupted' ELSE r.status END)`,
+        where:'true',values:[],order:'r.created_at DESC,r.id DESC',id:'r.id',search:['u.username','u.display_name'],
+    });
 }
 
 export async function userPage(pool: pg.Pool, actor: ExamUser, raw: unknown) {

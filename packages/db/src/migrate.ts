@@ -20,6 +20,8 @@ const migrations = [
   [15, "0015_exam_simulation_decisions.sql"],
   [16, "0016_exam_simulation_policy.sql"],
   [17, "0017_exam_simulation_v3.sql"],
+  [18, "0018_exam_rewrite.sql"],
+  [19, "0019_practice_records.sql"],
 ] as const;
 
 export async function hasRequiredMigrations(pool: pg.Pool) {

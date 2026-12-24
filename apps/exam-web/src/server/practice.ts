@@ -6,11 +6,12 @@ import { ExamPracticeSnapshotSchema, type ExamPracticeRequest, type ExamPractice
 import { normalizeImages } from './images.js';
 import type { ExamModelServiceRef } from '@solveflow/contracts/exam-model-services';
 
-export type PracticeSolve = (input: ExamPracticeRequest & { ownerId: string; image: NormalizedImage; modelService?: ExamModelServiceRef | null }, signal: AbortSignal, report: (event: PublicAgentEvent) => void, authorize: () => Promise<void>) => Promise<SolveOutcome>;
+type RecordPractice = (bytes:Uint8Array) => Promise<(result:SolveOutcome|null,calls:number)=>Promise<void>>;
+export type PracticeSolve = (input: ExamPracticeRequest & { ownerId: string; image: NormalizedImage; modelService?: ExamModelServiceRef | null }, signal: AbortSignal, report: (event: PublicAgentEvent) => void, authorize: () => Promise<void>, onDispatch:()=>void) => Promise<SolveOutcome>;
 type Job = { owner: string; hash: string | null; controller: AbortController; expiresAt: number; snapshot: ExamPracticeSnapshot; done: Promise<void> };
 const retention = 10 * 60_000, deadline = 6 * 60_000;
 
-/** Content lives only in this bounded process heap. No storage, database or replay path. */
+/** The student's polling window is separate from administrator records. */
 export class PracticeJobs {
   private readonly jobs = new Map<string, Job>();
   private readonly cancelled = new Map<string, number>();
@@ -24,7 +25,7 @@ export class PracticeJobs {
     for (const [key, job] of this.jobs) if (job.snapshot.status !== 'running' && job.expiresAt <= this.now()) this.jobs.delete(key);
     for (const [key, expires] of this.cancelled) if (expires <= this.now()) this.cancelled.delete(key);
   }
-  async start(owner: string, request: ExamPracticeRequest, read: () => Promise<Uint8Array>, authorize: () => Promise<void>) {
+  async start(owner: string, request: ExamPracticeRequest, read: () => Promise<Uint8Array>, authorize: () => Promise<void>, record?:RecordPractice) {
     this.sweep();
     const key = this.key(owner, request.requestId), previous = this.jobs.get(key);
     if (previous) {
@@ -54,7 +55,7 @@ export class PracticeJobs {
       const images = await normalizeImages(raw);
       await authorize();
       if (job.controller.signal.aborted || this.closing) return cancelledResult();
-      job.done = this.run(job, request, { bytes: Uint8Array.from(images.model.data), mimeType: 'image/jpeg' }, authorize, modelService);
+      job.done = this.run(job, request, { bytes: Uint8Array.from(images.model.data), mimeType: 'image/jpeg' }, authorize, modelService, record);
       return this.status(owner, request.requestId);
     } catch (error) {
       if (job.controller.signal.aborted || this.closing) return cancelledResult();
@@ -63,7 +64,22 @@ export class PracticeJobs {
       throw new ExamError(400, 'PRACTICE_IMAGE', '图片无法读取，请重新拍摄或选择图片。');
     }
   }
-  private async run(job: Job, request: ExamPracticeRequest, image: NormalizedImage, authorize: () => Promise<void>, modelService?: ExamModelServiceRef | null) {
+  private async run(job: Job, request: ExamPracticeRequest, image: NormalizedImage, authorize: () => Promise<void>,
+    modelService?: ExamModelServiceRef | null, record?: RecordPractice) {
+    let finish:Awaited<ReturnType<RecordPractice>>|undefined;
+    let calls=0;
+    const failure=(code:'RUN_TIMEOUT'|'MODEL_UNAVAILABLE'):SolveOutcome=>({
+      schemaVersion:1,status:'failed',verified:false,error:makeSafeAgentError(code,request.requestId),
+    });
+    if (record) {
+      try { finish=await record(image.bytes); }
+      catch {
+        console.error(JSON.stringify({event:'practice.record.failed',phase:'start'}));
+        if (!job.controller.signal.aborted) job.snapshot={...job.snapshot,status:'finished',outcome:failure('MODEL_UNAVAILABLE')};
+        return;
+      }
+    }
+    let result:SolveOutcome|null=null;
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; job.controller.abort(); }, deadline);
     let removeAbort = () => {};
@@ -73,19 +89,27 @@ export class PracticeJobs {
       removeAbort = () => job.controller.signal.removeEventListener('abort', abort);
     });
     try {
+      job.controller.signal.throwIfAborted();
       const outcome = await Promise.race([this.solve({ ...request, ownerId: job.owner, image, ...(modelService === undefined ? {} : {modelService}) }, job.controller.signal, event => {
         if (!job.controller.signal.aborted && event.type === 'run.status' && ['understanding', 'solving', 'verifying', 'revising'].includes(event.status))
           job.snapshot.phase = ExamPracticeSnapshotSchema.shape.phase.parse(event.status);
-      }, authorize), aborted]);
+      }, authorize, () => { calls++; }), aborted]);
       if (job.controller.signal.aborted) return;
       const parsed = SolveOutcomeSchema.parse(outcome);
       if (Buffer.byteLength(JSON.stringify(parsed)) > 512 * 1024) throw new Error('RESULT_TOO_LARGE');
-      job.snapshot = { ...job.snapshot, status: 'finished', outcome: parsed };
+      result=parsed;
     } catch {
-      if (!job.controller.signal.aborted || timedOut) job.snapshot = { ...job.snapshot, status: 'finished', outcome: { schemaVersion: 1, status: 'failed', verified: false, error: makeSafeAgentError(timedOut ? 'RUN_TIMEOUT' : 'MODEL_UNAVAILABLE', request.requestId) } };
+      if (!job.controller.signal.aborted || timedOut) result=failure(timedOut?'RUN_TIMEOUT':'MODEL_UNAVAILABLE');
     } finally {
       clearTimeout(timer); removeAbort();
-      if (job.snapshot.status === 'running') job.snapshot = { ...job.snapshot, status: 'cancelled', outcome: null };
+      if (finish) {
+        try { await finish(result,calls); }
+        catch {
+          console.error(JSON.stringify({event:'practice.record.failed',phase:'finish'}));
+          result=failure('MODEL_UNAVAILABLE');
+        }
+      }
+      if (job.snapshot.status==='running') job.snapshot={...job.snapshot,status:result?'finished':'cancelled',outcome:result};
       job.expiresAt = this.now() + retention;
     }
   }
@@ -106,5 +130,13 @@ export class PracticeJobs {
     return { schemaVersion: 1, requestId: id, status: 'cancelled', phase: job?.snapshot.phase ?? 'preparing', outcome: null };
   }
   cancelOwner(owner: string) { for (const job of this.jobs.values()) if (job.owner === owner && job.snapshot.status === 'running') this.cancel(owner, job.snapshot.requestId); }
-  close() { this.closing = true; clearInterval(this.sweeper); for (const job of this.jobs.values()) job.controller.abort(); this.jobs.clear(); this.cancelled.clear(); }
+  async close() {
+    this.closing=true;
+    clearInterval(this.sweeper);
+    const jobs=[...this.jobs.values()];
+    for (const job of jobs) job.controller.abort();
+    this.jobs.clear();
+    this.cancelled.clear();
+    await Promise.all(jobs.map(job=>job.done));
+  }
 }

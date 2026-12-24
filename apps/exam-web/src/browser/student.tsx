@@ -465,7 +465,7 @@ function StudentAttemptBody({ id, onExit, focus }: {
         setDetail(null);
     }
     const hasResult = !!(slot?.presentation || slot?.draft);
-    const answerPanel = slot && <StudentAnswer key={slot.id} slot={slot} onSync={refresh}
+    const answerPanel = slot && <StudentAnswer key={slot.id} slot={slot} openedDetail={detail} onSync={refresh}
         onSupplement={() => choose('supplement')} supplementDisabled={closed || awaitingSaved || busy || navBusy}/>;
     const syncNotice = syncError ? <Feedback tone="warning"><strong>考试状态暂未同步</strong><p>{syncError}</p><button type="button" className="quiet" onClick={() => void refresh()}>重试同步</button></Feedback> : null;
     return <>

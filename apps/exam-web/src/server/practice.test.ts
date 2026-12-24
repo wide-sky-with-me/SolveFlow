@@ -88,3 +88,15 @@ it('closing discards all retained content and refuses new admissions', async () 
   expect(() => jobs.status('student', input.requestId)).toThrow('已过期');
   await expect(jobs.start('student', request(), image, async () => {})).rejects.toThrow('较多');
 });
+it('does not dispatch before storage succeeds or publish a result that could not be saved', async () => {
+  const solve=vi.fn(async()=>outcome()), jobs=new PracticeJobs(solve);
+  const fail=async()=>{ throw new Error('SYNTHETIC_STORAGE_ERROR'); };
+  try {
+    for (const [dispatches,record] of [fail,async()=>fail].entries()) {
+      const input=request();
+      await jobs.start('student',input,image,async()=>{},record);
+      await vi.waitFor(()=>expect(jobs.status('student',input.requestId).outcome).toMatchObject({status:'failed'}));
+      expect(solve).toHaveBeenCalledTimes(dispatches);
+    }
+  } finally {await jobs.close();}
+});

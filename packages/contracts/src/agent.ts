@@ -1,6 +1,8 @@
 // Decision: .agents/notes/implemented/architecture/2026-10-09-batch-dispatch-and-verification.md
 // Decision: .agents/notes/implemented/agent/2026-10-09-direct-answer-review.md
 // Decision: .agents/notes/implemented/agent/2026-10-08-exam-flow-evidence-and-budgets.md
+import { AssessmentSchema, EssayMarkSchema, MarksSchema, synthesisMarks, minimumMark, validatedMarks, type Assessment } from './rubric.js';
+export { type Assessment, type Mark, writingRule, validatedMarks, sameWrittenAnswer } from './rubric.js';
 import { z } from "zod";
 import { ExamTypeSchema } from './exam.js';
 import { ProblemStatementSchema, KnowledgeDetailsSchema } from "./learning-content.js";
@@ -161,10 +163,13 @@ const independentChoices = z.array(z.strictObject({
   selectedOptions,
   decisiveEvidence: text(400),
 })).max(4);
-export const VerificationSchema = z.strictObject({ schemaVersion: z.literal(1), verdict: z.enum(["pass", "fail", "unknown"]), issues, checked, coverage: coverage.optional(), independentChoices: independentChoices.optional(), evidenceStatus: z.enum(['sufficient', 'uncertain', 'insufficient']).optional(), actTranscription: ActTranscriptionChecksSchema.optional(),
+export const CoreVerificationSchema = z.strictObject({ schemaVersion: z.literal(1), verdict: z.enum(["pass", "fail", "unknown"]), issues, checked, coverage: coverage.optional(), independentChoices: independentChoices.optional(), evidenceStatus: z.enum(['sufficient', 'uncertain', 'insufficient']).optional(), actTranscription: ActTranscriptionChecksSchema.optional(),
   sourceObservations: z.array(z.strictObject({ field: ActTranscriptionChecksSchema.keyof(), difference: text(240), answerEvidence: text(400) })).max(5).optional() }).superRefine((value, ctx) => {
   if (value.verdict === "pass" && (value.issues.length > 0 || value.checked.length === 0)) ctx.addIssue({ code: "custom", message: "通过必须有核验项目且没有问题", path: ["verdict"] });
   if (value.verdict !== "pass" && value.issues.length === 0) ctx.addIssue({ code: "custom", message: "未通过或无法核验必须说明问题", path: ["issues"] });
+});
+export const VerificationSchema = CoreVerificationSchema.safeExtend({
+  marks: MarksSchema.optional(), feedback: text(600).optional(),
 });
 export type Verification = z.infer<typeof VerificationSchema>;
 
@@ -174,6 +179,26 @@ export const GeneratedVerificationSchema = VerificationSchema.superRefine((revie
   review.issues.forEach((issue, index) => {
     if (!issue.basis || issue.basis.trim() === issue.message.trim()) ctx.addIssue({ code: 'custom', path: ['issues', index, 'basis'], message: '请写明题图中的具体依据或缺失位置，并在message说明对当前答案的影响和应如何处理。' });
   });
+});
+
+// Keep the model-facing essay response compact. The full verification validator still runs.
+const essayCheck = CoreVerificationSchema.shape;
+const essayFields = {
+  schemaVersion:essayCheck.schemaVersion,verdict:essayCheck.verdict,issues,checked,
+  evidenceStatus:essayCheck.evidenceStatus,
+};
+export const EssayVerificationSchema = z.strictObject({
+  ...essayFields, marks:z.array(EssayMarkSchema).min(1).max(4).optional(),
+});
+export const ActEssayVerificationSchema = EssayVerificationSchema.extend({
+  actTranscription:essayCheck.actTranscription,sourceObservations:essayCheck.sourceObservations,
+});
+export const WritingFeedbackSchema = z.strictObject({...essayFields,feedback:text(600).optional()});
+
+// A single printed subquestion submitted on its own has no multipart label.
+// Keep the full validator on return so unexpected labels can never establish PASS.
+export const SingleWrittenReviewSchema = GeneratedVerificationSchema.safeExtend({
+  coverage:z.array(coverage.element.omit({ partLabel:true, questionNumber:true })).length(1).optional(),
 });
 
 const legacyReviewMessages = new Map([
@@ -218,12 +243,15 @@ const briefAnswer = standardAnswer.safeExtend({
   answer: text(MAX_ANSWER_CHARACTERS), steps: z.array(TeachingStepSchema).max(0), knowledgeDetails: KnowledgeDetailsSchema.max(0).optional(), knowledgePoints: z.array(text(120)).max(0),
   questions: z.array(QuestionGroupSchema.safeExtend({ problem: ProblemStatementSchema, stepIds: z.array(IdentifierSchema).max(0), knowledgeDetails: KnowledgeDetailsSchema.max(0).optional() })).min(2).max(4).optional(),
 });
+export const RewrittenBodySchema = z.strictObject({ answer: text(MAX_ANSWER_CHARACTERS) });
+export const RewrittenPartsSchema = RewrittenBodySchema.extend({ parts: ResponsePartsSchema });
 export const BriefSolverCandidateSchema = z.discriminatedUnion('kind', [briefAnswer, ClarificationCandidateSchema]);
 export const AssessedSolverCandidateSchema = z.discriminatedUnion('kind', [
   briefAnswer.safeExtend({ difficulty: DifficultySchema.optional() }), ClarificationCandidateSchema,
 ]);
 
 const inputFields = {
+  assessment: AssessmentSchema.optional(),
   assessDifficulty: z.literal(true).optional(),
   exam: ExamTypeSchema.optional(),
   verificationMode: z.enum(["automatic", "manual"]).optional(),
@@ -238,7 +266,8 @@ const inputFields = {
   history: z.array(z.strictObject({ message: z.string().max(2000), answer: z.string().max(4000) })).max(9).optional(),
 };
 const revision = z.strictObject({ candidate: AnswerCandidateSchema, issues: issues.min(1) });
-const SolverInputObject = z.strictObject({ ...inputFields, role: z.literal("solver"), verificationTarget: AnswerCandidateSchema.optional(), revision: revision.optional() });
+const SolverInputObject = z.strictObject({ ...inputFields, role: z.literal("solver"), verificationTarget: AnswerCandidateSchema.optional(), revision: revision.optional(),
+  practiceRewrite: z.strictObject({ source: AnswerCandidateSchema, instructions: text(3000) }).optional() });
 const VerifierInputObject = z.strictObject({ ...inputFields, role: z.literal("verifier"), candidate: AnswerCandidateSchema, priorIssues: issues.min(1).optional() });
 function checkInputReferences(value: z.infer<typeof SolverInputObject> | z.infer<typeof VerifierInputObject>, ctx: z.RefinementCtx): void {
   if (value.useBackup && value.focus?.kind !== 'regenerate') ctx.addIssue({ code: 'custom', message: '备用解题必须引用已保存的重新解答上下文', path: ['useBackup'] });
@@ -311,7 +340,20 @@ export function parseGeneratedVerification(value: unknown, candidate: AnswerCand
 /** Applied to newly executed checks; stored v1 PASS records remain readable. */
 // Decision: .agents/notes/implemented/agent/2026-10-05-verification-coverage-and-time.md
 // Decision: .agents/notes/implemented/agent/2026-10-07-exam-reliability-recovery.md
-export function assessVerificationCoverage(verification: Verification, candidate?: AnswerCandidate, _exam?: z.infer<typeof ExamTypeSchema>): Verification {
+export function assessVerificationCoverage(verification: Verification, candidate?: AnswerCandidate, _exam?: z.infer<typeof ExamTypeSchema>, assessment?: Assessment): Verification {
+  const checked = checkCoverage(verification, candidate);
+  const { marks, feedback, ...base } = checked;
+  if (!assessment || checked.verdict === 'unknown' || checked.evidenceStatus && checked.evidenceStatus !== 'sufficient') return base;
+  if (assessment.scheme === 'tara') return feedback ? {...base, feedback} : base;
+  const matched = assessment.rule ? validatedMarks(assessment.rule, marks) : marks;
+  const valid = matched && assessment.scheme==='ap-english' && (!assessment.apTask || assessment.apTask==='synthesis')
+    ? synthesisMarks(matched,assessment.apTask==='synthesis') : matched;
+  const minimum = minimumMark(assessment.scheme);
+  if (!valid || valid.some(m => m.earned < minimum)) return base;
+  if (!checked.checked.includes('transcription') || !checked.checked.some(k=>k==='logic'||k==='arithmetic')) return base;
+  return {...base, marks:valid, ...(feedback ? {feedback} : {})};
+}
+function checkCoverage(verification: Verification, candidate?: AnswerCandidate): Verification {
   if (verification.verdict === 'fail' && verification.issues.length && verification.issues.every(issue =>
     issue.code === 'INSUFFICIENT_EVIDENCE' || issue.code === 'REVIEW_INCOMPLETE')) {
     return { ...verification, verdict: 'unknown' };

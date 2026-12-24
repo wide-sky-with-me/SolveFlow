@@ -3,6 +3,8 @@ import { useEffect, useState, type ReactNode } from 'react';
 import type { z } from 'zod';
 import { ExamAssignmentPageSchema, ExamChoicePageSchema, ExamForceLogoutResultSchema, ExamProgressPageSchema, ExamTemplatePageSchema, ExamUserPageSchema, type ExamUser, type ExamTemplate } from '@solveflow/contracts/managed-exam';
 import { EXAM_LABELS } from '@solveflow/contracts/exam';
+import { PracticeDetailSchema, PracticePageSchema } from '@solveflow/contracts/exam-practice';
+import { RichText } from './rich-text.js';
 import { Select, type SelectOption } from '@solveflow/web-ui/select';
 import { Icon } from '@solveflow/web-ui/icons';
 import { api } from './api.js';
@@ -52,6 +54,42 @@ export function UserList({admin,currentUserId,onEdit,onCreate,version}:{admin:bo
       {notice&&<p className="review-sent feedback-tone-success" role="status">{notice}</p>}
       <ListPanel view="users" schema={ExamUserPageSchema} endpoint="/admin/users/page" label="用户列表" search="搜索姓名或用户名" version={version} actions={<button className="primary" onClick={onCreate}><Icon name="plus"/>新建用户</button>} filters={[{key:'role',label:'身份',options:[{value:'',label:'全部身份'},...Object.entries(roles).map(([value,label])=>({value,label}))]},{key:'state',label:'用户状态',options:[{value:'',label:'全部状态'},...Object.entries(states).map(([value,label])=>({value,label}))]}]} render={items=><div className="table-wrap"><table><thead><tr><th>学生 / 用户</th><th>身份</th><th>状态</th><th>操作</th></tr></thead><tbody>{items.map(person=><tr key={person.id}><td><strong>{person.displayName}</strong><span className="table-sub">{person.username}</span></td><td>{person.roles.map(role=>roles[role]).join('、')}</td><td>{states[person.state]}</td><td>{admin&&person.state!=='archived'&&<button className="quiet" onClick={()=>onEdit(person)}>编辑</button>}{person.state==='active'&&person.id!==currentUserId&&(admin||person.roles.length===1&&person.roles[0]==='student')&&<button className="quiet" onClick={()=>{setResetTarget(person);setError('');setNotice('');}}>重置登录</button>}</td></tr>)}</tbody></table></div>}/>
       {resetTarget&&<Dialog title="重置登录状态？" closeDisabled={busy} onClose={()=>setResetTarget(null)}><p>将强制下线 {resetTarget.displayName}（{resetTarget.username}）当前已登录的所有设备，使其可以重新登录。</p><ErrorText error={error}/><div className="dialog-footer"><button type="button" disabled={busy} onClick={()=>setResetTarget(null)}>取消</button><button type="button" className="primary" disabled={busy} onClick={()=>void resetLogin(resetTarget)}>{busy?'处理中…':'确认强制下线'}</button></div></Dialog>}
+    </>;
+}
+
+const practiceStatus={running:'进行中',completed:'已完成',needs_clarification:'待澄清',cancelled:'已取消',failed:'失败',interrupted:'已中断'};
+const practiceVerdict={pass:'已通过',fail:'未通过',unknown:'无法确认'};
+
+export function PracticeList() {
+    const [selected,setSelected]=useState<z.infer<typeof PracticePageSchema>['selected']>(null);
+    const path=selected?'/admin/practice/'+selected.id:null;
+    const detail=usePageResource(PracticeDetailSchema,path,0);
+    const imageUrl=path?'/api/v2'+path+'/image':undefined;
+    return <>
+      <ListPanel view="practice" schema={PracticePageSchema} endpoint="/admin/practice/page"
+        label="临时答题记录" search="搜索临时答题学生" render={items=>
+          <div className="table-wrap"><table>
+            <thead><tr><th>学生</th><th>提交时间</th><th>考试类型</th><th>状态</th><th>核验</th><th>模型调用</th><th>操作</th></tr></thead>
+            <tbody>{items.map(row=><tr key={row.id}>
+              <td><strong>{row.displayName}</strong><span className="table-sub">{row.username}</span></td>
+              <td>{new Date(row.createdAt).toLocaleString('zh-CN',{hour12:false})}</td><td>{EXAM_LABELS[row.exam]}</td>
+              <td>{practiceStatus[row.status]}</td><td>{row.verdict?practiceVerdict[row.verdict]:'—'}</td>
+              <td>{row.status==='running'||row.status==='interrupted'?'—':row.calls}</td>
+              <td><button className="quiet" onClick={()=>setSelected(row)}>查看</button></td>
+            </tr>)}</tbody>
+          </table></div>}/>
+      {selected&&<Dialog title={'临时答题 · '+selected.displayName} onClose={()=>setSelected(null)}>
+        <ErrorText error={detail.error}/>
+        {detail.loading&&<p role="status">正在读取…</p>}
+        {detail.data&&<>
+          <h3>题图</h3>
+          {detail.data.hasImage?<a href={imageUrl} target="_blank" rel="noreferrer">
+            <img src={imageUrl} alt="临时答题题图" style={{width:'100%',maxHeight:'45vh',objectFit:'contain'}}/>
+          </a>:<p>暂无题图</p>}
+          <h3>题目文字</h3><RichText text={detail.data.question??'暂无识别结果'}/>
+          <h3>最终答案</h3><RichText text={detail.data.answer??'暂无最终答案'}/>
+        </>}
+      </Dialog>}
     </>;
 }
 

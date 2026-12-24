@@ -8,8 +8,8 @@ const ap = 'https://apcentral.collegeboard.org/courses/';
 function module(code: string, title: string, subject: string, count: number, minutes: number, responseKinds: ExamModule['responseKinds'] = ['single-choice'], calculator: ExamModule['calculator'] = 'forbidden', extra: Partial<ExamModule> = {}): ExamModule {
     return ExamModuleSchema.parse({ code, sectionCode: code, title, subject, questionCount: count, durationSeconds: minutes * 60, responseKinds, calculator, ...extra });
 }
-function entry(code: string, title: string, exam: 'sat' | 'act' | 'esat' | 'tmua' | 'tara' | 'ap', edition: string, source: string, modules: ExamModule[]) {
-    return ExamTemplateCreateSchema.parse({ code, title, exam, reference: { catalogCode: code, edition, checkedOn, sources: [source] }, modules });
+function entry(code: string, title: string, exam: 'sat' | 'act' | 'esat' | 'tmua' | 'tara' | 'ap', edition: string, source: string, modules: ExamModule[], verifiedOn=checkedOn) {
+    return ExamTemplateCreateSchema.parse({ code, title, exam, reference: { catalogCode: code, edition, checkedOn: verifiedOn, sources: [source] }, modules });
 }
 const actSource = 'https://www.act.org/content/act/en/products-and-services/the-act/test-preparation/act-exam-sections-and-structure.html';
 const entries = [
@@ -27,6 +27,15 @@ for (const [course, title, subject, mcq, mcqMinutes, frq, frqMinutes] of [
     ['statistics', 'Statistics', 'math', 42, 90, 4, 90], ['computer-science-a', 'Computer Science A', 'computer-science', 42, 90, 4, 90],
     ['microeconomics', 'Microeconomics', 'economics', 60, 70, 3, 60], ['macroeconomics', 'Macroeconomics', 'economics', 60, 70, 3, 60],
 ] as const) entries.push(entry('ap-' + course + '-2027', 'AP ' + title + ' · 2027', 'ap', 'May 2027', ap + 'ap-' + course + '/exam', [module('mcq', '选择题', subject, mcq, mcqMinutes, ['single-choice'], 'unspecified'), module('frq', '解答题', subject, frq, frqMinutes, ['multipart', 'short-answer', 'numeric', 'drawing'], 'unspecified')]));
+entries.push(
+    entry('ap-english-language-2027', 'AP English Language and Composition · 2027', 'ap', 'May 2027', ap+'ap-english-language-and-composition/exam', [
+        module('mcq','Multiple Choice','english',45,60),
+        module('writing','Synthesis / Rhetorical Analysis / Argument','english',3,135,['essay']),
+    ],'2026-12-22'),
+    entry('sat-school-day-essay', 'SAT School Day · 独立作文练习', 'sat', 'School Day Essay', 'https://satsuite.collegeboard.org/in-school-assessments/sat-school-day/essay', [
+        module('essay','Essay','english',1,50,['essay']),
+    ],'2026-12-22'),
+);
 export const EXAM_CATALOG = entries;
 export const ExamCatalogRequestSchema = z.strictObject({ code: z.string().min(1).max(80), science: z.boolean().default(false), writing: z.boolean().default(false), esatSubjects: z.array(z.enum(['biology', 'chemistry', 'physics', 'math-2'])).max(4).default([]) });
 export function buildCatalogTemplate(raw: unknown) {

@@ -10,6 +10,10 @@ describe('event hierarchy and teacher-message boundaries', () => {
             expect(ExamEventCreateSchema.safeParse({ ...parent, ...extra }).success).toBe(false);
         const exam = { requestId: id, title: '具体考试', opensAt: '2026-11-07T01:00:00Z', closesAt: null, studentIds: [id] };
         expect(ExamConcreteCreateSchema.safeParse(exam).success).toBe(true);
+        const pointPlans=[{ module:'frq',target:1,rows:['A2'] }];
+        const written={ ...exam,mode:'practice_simulation',wrongCounts:[0],pointPlans };
+        expect(ExamConcreteCreateSchema.safeParse(written)).toMatchObject({ success:true, data:{pointPlans} });
+        expect(ExamConcreteCreateSchema.safeParse({...written, pointPlans:[...pointPlans,...pointPlans]}).success).toBe(false);
         for (const extra of [{ templateId: id }, { studentIds: [id, id] }, { closesAt: '2026-11-07T00:00:00Z' }])
             expect(ExamConcreteCreateSchema.safeParse({ ...exam, ...extra }).success).toBe(false);
         expect(ExamEventUpdateSchema.safeParse({ ...parent, expectedVersion: 0 }).success).toBe(false);

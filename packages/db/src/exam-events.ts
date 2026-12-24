@@ -3,10 +3,10 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { z } from 'zod';
-import { ExamTemplateSchema, ExamPageQuerySchema, ExamUserPageSchema, ExamUserSchema, type ExamUser } from '@solveflow/contracts/managed-exam';
+import { PointPlansSchema, ExamTemplateSchema, ExamPageQuerySchema, ExamUserPageSchema, ExamUserSchema, type ExamUser } from '@solveflow/contracts/managed-exam';
 import { ExamEventCreateSchema, ExamEventUpdateSchema, ExamEventMutationSchema, ExamEventSchema, ExamEventPageSchema, ExamEventPageQuerySchema, ExamEventMembersQuerySchema, ExamEventDetailSchema, ExamConcreteCreateSchema, ExamConcreteUpdateSchema, ExamConcreteSchema, ExamConcretePageSchema } from '@solveflow/contracts/exam-events';
 import { audit, conflict, event, hash, isAdmin, lockActor, one, requireManager, rows, tx, userJson, type Queryable } from './exam-store.js';
-import { insertSitting, insertAssignment, templateJson } from './exam-catalog.js';
+import { checkPointPlans, insertSitting, insertAssignment, templateJson } from './exam-catalog.js';
 const count = z.coerce.number().int().nonnegative();
 const eventRow = z.object({ id: z.uuid(), templateId: z.uuid(), version: z.number().int().positive(), archived: z.boolean() });
 const eventProjection = `jsonb_build_object('id',e.id,'title',e.title,'templateId',e.template_id,'templateTitle',t.title,'exam',t.exam_type,'version',e.version,'examCount',(SELECT count(*) FROM exam_app.exam_sittings s WHERE s.event_id=e.id AND s.archived_at IS NULL),'studentCount',(SELECT count(DISTINCT a.student_id) FROM exam_app.exam_assignments a JOIN exam_app.exam_sittings s ON s.id=a.sitting_id WHERE s.event_id=e.id AND s.archived_at IS NULL AND a.state<>'revoked'),'teacherCount',(SELECT count(DISTINCT f.staff_id) FROM exam_app.staff_assignments f JOIN exam_app.exam_assignments a ON a.id=f.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id WHERE s.event_id=e.id AND s.archived_at IS NULL AND a.state<>'revoked' AND f.revoked_at IS NULL),'hasStarted',EXISTS(SELECT 1 FROM exam_app.exam_attempts x JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id WHERE s.event_id=e.id))`;
@@ -96,7 +96,8 @@ export async function updateExamEvent(pool: pg.Pool, actor: ExamUser, id: string
             if (await started(c, ids))
                 throw conflict('已有学生参加，不能更改场次模板；名称仍可修改。');
             const template = await one(c, ExamTemplateSchema, `SELECT ${templateJson} AS value FROM exam_app.exam_templates t WHERE t.id=$1 AND state='published'`, [input.templateId]);
-            const settings = await rows(c, z.object({ mode: z.string(), wrongCounts: z.array(z.number()) }), `SELECT settings_snapshot AS value FROM exam_app.exam_assignments WHERE sitting_id=ANY($1::uuid[])`, [ids]);
+            const settings = await rows(c, z.object({ pointPlans: PointPlansSchema.optional(), mode: z.string(), wrongCounts: z.array(z.number()) }), `SELECT settings_snapshot AS value FROM exam_app.exam_assignments WHERE sitting_id=ANY($1::uuid[])`, [ids]);
+            for (const setting of settings) checkPointPlans(template, setting);
             if (settings.some(s => s.mode === 'practice_simulation' && (s.wrongCounts.length !== template.modules.length || s.wrongCounts.some((n, i) => n > (template.modules[i]?.questionCount ?? 0)))))
                 throw conflict('现有错题配置与新模板不兼容，请先调整具体考试的错题配置。');
             await c.query('UPDATE exam_app.exam_events SET template_id=$2 WHERE id=$1', [id, input.templateId]);
@@ -116,7 +117,7 @@ export async function concreteExamPage(pool: pg.Pool, actor: ExamUser, eventId: 
 export async function createConcreteExam(pool: pg.Pool, actor: ExamUser, eventId: string, raw: unknown) { const input = ExamConcreteCreateSchema.parse(raw); return mutate(pool, actor, 'exam.create', input.requestId, { eventId, ...input }, async (c, parent) => { if (!parent)
     throw conflict('场次不存在。'); const total = await one(c, count, 'SELECT count(*) AS value FROM exam_app.exam_sittings WHERE event_id=$1 AND archived_at IS NULL', [eventId]); if (total >= 100)
     throw conflict('一个场次最多建立100个具体考试。'); const sitting = await insertSitting(c, actor, { templateId: parent.templateId, title: input.title, opensAt: input.opensAt, closesAt: input.closesAt }, eventId); for (const studentId of [...input.studentIds].sort())
-    await insertAssignment(c, actor, { sittingId: sitting.id, studentId, supportIds: input.supportIds, mode: input.mode, wrongCounts: input.wrongCounts }); return sitting; }, eventId); }
+    await insertAssignment(c, actor, { sittingId: sitting.id, studentId, supportIds: input.supportIds, mode: input.mode, pointPlans: input.pointPlans, wrongCounts: input.wrongCounts }); return sitting; }, eventId); }
 export async function updateConcreteExam(pool: pg.Pool, actor: ExamUser, eventId: string, id: string, raw: unknown) {
     const input = ExamConcreteUpdateSchema.parse(raw);
     return mutate(pool, actor, 'exam.update', input.requestId, { eventId, id, ...input }, async (c) => {

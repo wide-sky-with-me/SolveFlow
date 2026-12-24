@@ -37,6 +37,8 @@ describe('official format snapshots and intervention contracts', () => {
     it('keeps all supported exam families, latest AP versions and response kinds explicit', () => {
         expect(new Set(EXAM_CATALOG.map(e => e.exam))).toEqual(new Set(['sat', 'act', 'esat', 'tmua', 'tara', 'ap']));
         expect(buildCatalogTemplate({ code: 'sat-digital' }).modules.map(m => [m.questionCount, m.durationSeconds])).toEqual([[27, 1920], [27, 1920], [22, 2100], [22, 2100]]);
+        expect(buildCatalogTemplate({code:'sat-school-day-essay'}).modules).toMatchObject([{responseKinds:['essay'],durationSeconds:3000}]);
+        expect(buildCatalogTemplate({code:'ap-english-language-2027'}).modules.map(m=>[m.questionCount,m.durationSeconds])).toEqual([[45,3600],[3,8100]]);
         const act = buildCatalogTemplate({ code: 'act-enhanced', science: true, writing: true });
         expect(act.modules.map(m => m.questionCount)).toEqual([50, 45, 36, 40, 1]);
         expect(act.modules[3]?.durationSeconds).toBe(2400);

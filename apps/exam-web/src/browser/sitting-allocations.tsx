@@ -3,14 +3,15 @@ import { ExamAllocationPageSchema, ExamForceLogoutResultSchema, ExamUserPageSche
 import { api, idResponse, post } from './api.js';
 import { Dialog, ErrorText } from './components.js';
 import { RemoteMultiSelect } from './remote-select.js';
-import { AllocationFields, AllocationModeFields, allocationInput, allocationToken } from './allocation-fields.js';
+import { AllocationFields, AllocationModeFields, pointInput, allocationInput, allocationToken } from './allocation-fields.js';
 import { ListSearch, Pagination, pageUrl, useCanonicalPage, useListQuery, usePageResource } from './paging.js';
 import { Icon } from '@solveflow/web-ui/icons';
 
 function formatSimulationConfig(item: ExamAllocation) {
     if (item.mode === 'practice_simulation') {
         const counts = item.wrongCounts?.length ? item.wrongCounts.join('/') : '0';
-        return `错题模拟 · ${counts}`;
+        return '错题模拟 · '+counts+(item.pointPlans?.length?' · '+item.pointPlans.map(({target,rewriteTolerance})=>(typeof target==='number'?'失分 '+target:
+            'actScore' in target?'ACT 目标 '+target.actScore:'SAT 目标 '+target.satScores.join('/'))+(rewriteTolerance===undefined?'':' · 改写 ±'+rewriteTolerance)).join('、'):'');
     }
     return '正常答题';
 }
@@ -44,14 +45,14 @@ export function SittingAllocations({id,onClose,onSaved}:{id:string;onClose:()=>v
     function submit(event:FormEvent<HTMLFormElement>){
         event.preventDefault();const form=new FormData(event.currentTarget);
         if(!editing){void save('',allocationInput(form));return;}
-        const mode=String(form.get('mode')),wrongCounts=form.getAll('wrongCounts').map(Number);
-        const changed=!editing.started&&(mode!==(editing.mode??'original')||mode==='practice_simulation'&&JSON.stringify(wrongCounts)!==JSON.stringify(editing.wrongCounts??[]));
-        void save('/'+editing.id+'/update',{expectedVersion:editing.version,supportIds:form.getAll('supportIds').map(String).sort(),...changed?{settings:{mode,wrongCounts}}:{}});
+        const pointPlans=pointInput(form),mode=String(form.get('mode')),wrongCounts=form.getAll('wrongCounts').map(Number);
+        const changed=!editing.started&&(mode!==(editing.mode??'original')||mode==='practice_simulation'&&(JSON.stringify(wrongCounts)!==JSON.stringify(editing.wrongCounts??[])||JSON.stringify(pointPlans)!==JSON.stringify(editing.pointPlans??[])));
+        void save('/'+editing.id+'/update',{expectedVersion:editing.version,supportIds:form.getAll('supportIds').map(String).sort(),...changed?{settings:{mode,wrongCounts,pointPlans}}:{}});
     }
     function back(){setEditing(null);setAdding(false);setError('');}
     return <><Dialog title={editing?'调整学生分配':adding?'添加学生':'人员与错题配置'} className="allocation-dialog" closeDisabled={busy} notice={error||resource.error ? <ErrorText error={error||resource.error}/> : notice ? <p className="review-sent feedback-tone-success" role="status">{notice}</p> : null} onClose={onClose}>
       {editing||adding?<form onSubmit={submit}>
-        {editing?<><h3 className="allocation-person">{editing.student.displayName}<span>{editing.student.username}</span></h3><RemoteMultiSelect key={editing.id} label="负责老师" name="supportIds" schema={ExamUserPageSchema} endpoint="/admin/users/page" params={{purpose:'support-assignment'}} initialSelected={editing.support} disabled={busy}/>{editing.started ? <p className="muted">控分配置（已开考冻结）：<strong>{formatSimulationConfig(editing)}</strong></p> : resource.data&&<AllocationModeFields templateId={resource.data.sitting.templateId} disabled={busy} onReady={setReady} initialMode={editing.mode??'original'} initialCounts={editing.wrongCounts??[]}/>}</>:resource.data&&<AllocationFields templateId={resource.data.sitting.templateId} disabled={busy} onReady={setReady}/>}
+        {editing?<><h3 className="allocation-person">{editing.student.displayName}<span>{editing.student.username}</span></h3><RemoteMultiSelect key={editing.id} label="负责老师" name="supportIds" schema={ExamUserPageSchema} endpoint="/admin/users/page" params={{purpose:'support-assignment'}} initialSelected={editing.support} disabled={busy}/>{editing.started ? <p className="muted">控分配置（已开考冻结）：<strong>{formatSimulationConfig(editing)}</strong></p> : resource.data&&<AllocationModeFields templateId={resource.data.sitting.templateId} disabled={busy} onReady={setReady} initialMode={editing.mode??'original'} initialCounts={editing.wrongCounts??[]} initialPlans={editing.pointPlans??[]}/>}</>:resource.data&&<AllocationFields templateId={resource.data.sitting.templateId} disabled={busy} onReady={setReady}/>}
         <div className="dialog-footer"><button type="button" disabled={busy} onClick={back}>返回</button><button className="primary" type="submit" disabled={busy||!resource.data||(adding||!!editing&&!editing.started)&&!ready}>{busy?'保存中…':'保存'}</button></div>
       </form>:<>
         <div className="section-head allocation-head"><h3>{resource.data?.sitting.title??'正在读取…'}</h3></div>

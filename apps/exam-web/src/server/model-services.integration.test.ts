@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -61,7 +61,7 @@ describe.skipIf(!url)('managed model services',()=>{
         server=serve({hostname:'127.0.0.1',port:0,fetch:req=>service.app.fetch(req)});await new Promise<void>(resolve=>server.once('listening',()=>resolve()));const address=server.address();if(!address||typeof address==='string')throw new Error('NO_TEST_PORT');origin='http://127.0.0.1:'+address.port;
         service=createExamService({pool:pool(),origin,publicDir:join(process.cwd(),'apps/exam-web/dist/public'),storage:new LocalExamStorage(join(root,'media')),modelServices:registry,practice,clientAddress:()=>randomUUID()});
     },30000);
-    afterAll(async()=>{practice?.close();if(server instanceof Server)server.closeAllConnections();if(server)await new Promise<void>(resolve=>server.close(()=>resolve()));await db?.close();if(root)await rm(root,{recursive:true,force:true});});
+    afterAll(async()=>{await practice?.close();if(server instanceof Server)server.closeAllConnections();if(server)await new Promise<void>(resolve=>server.close(()=>resolve()));await db?.close();if(root)await rm(root,{recursive:true,force:true});});
     it('exposes only two names to students and denies teacher/manager configuration access',async()=>{
         expect((await request('/me/model-service')).status).toBe(401);
         const cookie=await login('student'),response=await request('/me/model-service',cookie),text=await response.text(),data=ExamModelServiceSelectionSchema.parse(JSON.parse(text));
@@ -123,10 +123,10 @@ describe.skipIf(!url)('managed model services',()=>{
         const attempts=await Promise.allSettled([registry.update(admin,'backup',input),registry.update(admin,'backup',input)]);
         expect(attempts.filter(row=>row.status==='fulfilled')).toHaveLength(1);const rejected=attempts.find(row=>row.status==='rejected');expect(rejected?.status==='rejected'&&rejected.reason).toMatchObject({status:409});expect((await saved('backup')).version).toBe(before.version+1);
     });
-    it('captures the selected service for transient practice and keeps question data out of persistence',async()=>{
+    it('captures the selected service for practice and keeps the upload separate from exam media',async()=>{
         const image=await sharp({create:{width:32,height:32,channels:3,background:'#fff'}}).jpeg().toBuffer(),cookie=await login('other');await registry.select(other,'backup',0);
         const response=await service.app.request('/api/v2/practice',{method:'POST',headers:{origin,cookie,'content-type':'image/jpeg','x-request-id':randomUUID(),'x-exam-type':'general'},body:Uint8Array.from(image)});expect(response.status).toBe(202);
-        expect(practiceRefs.at(-1)?.code).toBe('backup');const choice=await userModelService(pool(),other.id);await registry.select(other,'primary',choice.version);
+        await vi.waitFor(()=>expect(practiceRefs.at(-1)?.code).toBe('backup'));const choice=await userModelService(pool(),other.id);await registry.select(other,'primary',choice.version);
         expect(practiceRefs.at(-1)?.code).toBe('backup');
         expect((await pool().query('SELECT count(*)::int AS n FROM exam_app.media_assets WHERE owner_user_id=$1',[other.id])).rows[0]?.n).toBe(0);
     });

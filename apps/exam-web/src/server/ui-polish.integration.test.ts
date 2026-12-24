@@ -440,6 +440,9 @@ describe('browser synchronization and reading continuity',()=>{
         expect(detailReads).toBe(2);
         heldSnapshot.release();
         await page.getByRole('dialog',{name:'第1题',exact:true}).getByText('RESOLVED QUESTION',{exact:true}).waitFor();
+        // Wait for the refreshed snapshot to reach the answer card behind the dialog.
+        await browserExpect(page.locator('.current-answer .badge')).toHaveText('AI 已核验');
+        await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
         expect(detailReads).toBe(2);
       }finally{heldSnapshot.release();await browser.close();}
     },20000);

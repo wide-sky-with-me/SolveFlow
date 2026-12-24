@@ -10,7 +10,7 @@ import { EXAM_LABELS, ExamTypeSchema } from '@solveflow/contracts/exam';
 import { Icon } from '@solveflow/web-ui/icons';
 import { api, idResponse, post } from './api.js';
 import { Dialog, ErrorText } from './components.js';
-import { AssignmentList, TemplateList, TrackingList, UserList } from './management-lists.js';
+import { AssignmentList, PracticeList, TemplateList, TrackingList, UserList } from './management-lists.js';
 import { ExamEvents } from './exam-events.js';
 import { SittingAllocations } from './sitting-allocations.js';
 import { TeacherAttention } from './teacher-attention.js';
@@ -26,7 +26,7 @@ export function Admin({ user, collapsed=false, mobileNav=false, onNavClose=()=>{
     const manager=user.roles.includes('manager')||user.roles.includes('admin');
     function refresh(){setVersion(value=>value+1);}
     function watchStudent(id:string){setWatchSlot(undefined);setWatch(id);}
-    const nav=[['overview','看板首页'],['tracking','实时跟踪'],['issues','待处理题'],...(manager?[['users','用户管理'],['sittings','考试安排']]:[]),...(user.roles.includes('admin')?[['models','服务配置'],['roles','角色权限']]:[])];
+    const nav=[['overview','看板首页'],['tracking','实时跟踪'],['issues','待处理题'],...(manager?[['users','用户管理'],['sittings','考试安排']]:[]),...(user.roles.includes('admin')?[['practice','临时答题记录'],['models','服务配置'],['roles','角色权限']]:[])];
     const {page, setPage, tab, setTab} = useConsoleRoute(nav.map(([id]) => id ?? 'overview'));
     async function submitForm(event:FormEvent<HTMLFormElement>){
         event.preventDefault();if(busy)return;const form=new FormData(event.currentTarget),value=(key:string)=>String(form.get(key)??'');setBusy(true);setError('');
@@ -50,6 +50,7 @@ export function Admin({ user, collapsed=false, mobileNav=false, onNavClose=()=>{
     {page==='overview'&&<Dashboard onWatch={watchStudent} onIssues={(reason,sitting)=>{views.issues={};setIssueFilter(reason??'');setIssueScene(sitting??'');setPage('issues');}} onViewAll={sitting=>{views.tracking={};setTrackingScene(sitting);setPage('tracking');}}/>}
     {page==='tracking'&&<TrackingList key={trackingScene} initialScene={trackingScene} onWatch={watchStudent}/>}
     {page==='models'&&user.roles.includes('admin')&&<ModelServicesSettings/>}
+    {page==='practice'&&user.roles.includes('admin')&&<PracticeList/>}
     {page==='issues'&&<IssueQueue key={JSON.stringify([issueFilter,issueScene])} initialReason={issueFilter} initialSitting={issueScene} onOpen={item=>{setWatchSlot(item.slotId);setWatch(item.attemptId);}}/>}
     {page==='users'&&<UserList version={version} admin={user.roles.includes('admin')} currentUserId={user.id} onCreate={()=>{setEditing(null);setDialog('user');setError('');}} onEdit={person=>{setEditing(person);setDialog('user');setError('');}}/>}
     {page==='sittings'&&<><div className="management-tabs" role="tablist" aria-label="考试管理">{[['sittings','场次'],['assignments','分配记录'],['templates','考试模板']].map(([id,title])=><button role="tab" key={id} aria-selected={tab===id} className={tab===id?'selected':''} onClick={()=>setTab(id??'sittings')}>{title}</button>)}</div>{tab==='sittings'?<ExamEvents onManage={setAllocationSitting} createTemplate={dialog==='sitting'?templateChoice:null} onCreateClose={()=>setDialog(null)} onSaved={refresh}/>:tab==='assignments'?<AssignmentList version={version} onWatch={watchStudent} onManage={setAllocationSitting}/>:<TemplateList version={version} actions={<><button className="secondary" onClick={()=>setDialog('template')}>自定义模板</button><button className="primary" onClick={()=>setDialog('catalog')}><Icon name="plus"/>选择考试模板</button></>} onUse={item=>{setTemplateChoice(item.id);setDialog('sitting');setTab('sittings');}}/>}</>}

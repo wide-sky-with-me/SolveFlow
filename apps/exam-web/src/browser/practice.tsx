@@ -100,7 +100,8 @@ export function StudentPractice() {
   const outcome = state?.outcome;
   return <section className="student-practice" aria-label="自由拍题">
     <div className="page-title"><h1>拍照解题</h1><Select label="考试类型" value={exam} onChange={value => setExam(ExamTypeSchema.parse(value))} disabled={busy} options={Object.entries(EXAM_LABELS).map(([value, label]) => ({ value, label }))}/></div>
-    <section className={'card practice-camera' + (image ? ' has-photo' : '')}><span className="badge">临时答题 · 不保存记录</span>
+    <p className="muted">提交后将长期保存题图、题目文字和最终答案。仅系统管理员可查历史。</p>
+    <section className={'card practice-camera' + (image ? ' has-photo' : '')}><span className="badge">临时答题</span>
       {image && <button className="practice-photo" onClick={() => setPreview(true)} aria-label="查看题图"><img src={image} alt="当前题图"/></button>}
       <button className="primary practice-shutter" disabled={busy} onClick={() => choose(true)}><Icon name="camera"/><span>{image ? '拍下一题' : '拍摄题目'}</span></button>
       <button className="quiet" disabled={busy} onClick={() => choose(false)}>从相册选择</button>

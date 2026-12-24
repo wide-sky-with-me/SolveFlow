@@ -5,19 +5,25 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Server } from 'node:http';
 import { serve } from '@hono/node-server';
-import { chromium, expect as browserExpect } from '@playwright/test';
+import { chromium, expect as browserExpect, type Page } from '@playwright/test';
 import sharp from 'sharp';
 import {
     bootstrap,
+    assignments,
     cancelJob,
     claimJob,
     connectDatabase,
     createAssignment,
+    createExamEvent,
+    updateExamEvent,
     createSitting,
     createTemplate,
     createUser,
     finishJob,
     migrate,
+    jobVerificationTarget,
+    publishedPointMarks,
+    teacherRun,
     publishDraft,
     slotDetail,
     snapshot,
@@ -28,6 +34,8 @@ import {
 import { SolveOutcomeSchema } from '@solveflow/contracts/agent';
 import { validSatResponse } from '@solveflow/contracts/numeric-simulation';
 import type { ExamUser } from '@solveflow/contracts/managed-exam';
+import { WebStoredModelsSchema } from '@solveflow/contracts/local';
+import { modelSolver, processJob } from './worker.js';
 import { createExamService, hashPassword } from './service.js';
 import { LocalExamStorage } from './storage.js';
 import { upload } from './images.js';
@@ -498,4 +506,318 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
         expect(finalC.presentation?.simulated).toBe(false);
         expect(finalC.presentation?.notAppliedReason).toBe('本题允许多个合法数值且缺少可靠界外错值，不自动替换。');
     });
+    async function openWritingForm(page:Page, student:ExamUser, title:string) {
+        expect((await page.request.post(origin+'/api/v2/auth/login',{headers:{origin},data:{username:admin.username,password:'synthetic-password-123'}})).status()).toBe(200);
+        await page.goto(origin);
+        await page.getByRole('navigation',{name:'管理导航'}).getByRole('button',{name:'考试安排',exact:true}).click();
+        const search=page.getByRole('searchbox',{name:'搜索场次或模板'});
+        await search.fill(title);
+        await search.press('Enter');
+        await page.getByRole('article',{name:title,exact:true}).getByRole('button',{name:'查看考试',exact:true}).click();
+        await page.getByRole('button',{name:'新建具体考试',exact:true}).click();
+        const dialog=page.getByRole('dialog');
+        await dialog.getByLabel('考试名称',{exact:true}).fill(title);
+        // Keep the test away from the boundary of two independently sampled clocks.
+        await dialog.getByRole('combobox',{name:'考试时间',exact:true}).click();
+        await dialog.getByRole('option',{name:'限定时间',exact:true}).click();
+        const [opens,closes]=await page.evaluate(()=>[-1,1].map(hours=>{
+            const d=new Date(Date.now()+hours*3600000);
+            return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+        }));
+        if (!opens || !closes) throw new Error('INVALID_TIME_WINDOW');
+        await dialog.locator('[name=opensAt]').fill(opens);
+        await dialog.locator('[name=closesAt]').fill(closes);
+        await dialog.getByRole('combobox',{name:'学生',exact:true}).click();
+        const query=dialog.getByRole('searchbox',{name:'搜索学生',exact:true});
+        await query.fill(student.username);
+        await query.press('Enter');
+        await dialog.getByRole('option').filter({hasText:student.username}).click();
+        await page.keyboard.press('Escape');
+        await dialog.getByRole('combobox',{name:'答案模式',exact:true}).click();
+        await dialog.getByRole('option',{name:'错题模拟',exact:true}).click();
+        await dialog.getByRole('checkbox',{name:/按评分点模拟失分/}).check();
+        return dialog;
+    }
+    it.each(['act','sat'] as const)('saves %s writing targets and shows teachers the simulated scores only', async exam=>{
+        const student=await createUser(pool(),admin,{username:'writer_'+exam,displayName:exam+'作文练习',roles:['student'],
+            password:'synthetic-password-123'},await hashPassword('synthetic-password-123'));
+        const title=exam+'写作练习';
+        const template=await createTemplate(pool(),admin,{code:exam+'-writing',title,exam,modules:[
+            {code:'writing',sectionCode:'writing',title:'作文',questionCount:1,durationSeconds:null,subject:'english',responseKinds:['essay']},
+        ]});
+        await createExamEvent(pool(),admin,{requestId:randomUUID(),templateId:template.id,title});
+        const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome'});
+        try {
+            const page=await browser.newPage();
+            const dialog=await openWritingForm(page,student,title);
+            const delivery=dialog.getByRole('checkbox',{name:/按目标改写/});
+            await browserExpect(delivery).toBeChecked();
+            await delivery.uncheck();
+            const act=exam==='act';
+            const targets=act?['10']:['4','3','2'];
+            const fields=dialog.getByRole('spinbutton',{name:/目标分/});
+            await browserExpect(fields).toHaveCount(targets.length);
+            for (const [i,value] of targets.entries()) await fields.nth(i).fill(value);
+            await dialog.getByRole('button',{name:'保存考试',exact:true}).click();
+            await browserExpect(dialog).toHaveCount(0);
+            await page.getByRole('article',{name:title,exact:true}).getByRole('button',{name:'人员与错题配置',exact:true}).click();
+            await dialog.getByRole('button',{name:'调整',exact:true}).click();
+            for (const [i,value] of targets.entries()) await browserExpect(fields.nth(i)).toHaveValue(value);
+            await browserExpect(delivery).not.toBeChecked();
+            const [assignment]=await assignments(pool(),student);
+            if (!assignment) throw new Error('EXPECTED_WRITING_ASSIGNMENT');
+            const attempt=await startAttempt(pool(),student,assignment.id);
+            const pending=await snapshot(pool(),admin,attempt.id);
+            expect(pending.pointReports?.[0]).toMatchObject({remaining:1,allocated:0});
+            const slot=pending.slots[0];
+            if (!slot) throw new Error('EXPECTED_WRITING_SLOT');
+            const job=await submitAndClaim(student,slot.id);
+            expect(job.pointPlans?.[0]?.target).toEqual(act?{actScore:10}:{satScores:[4,3,2]});
+            const names=act?['Ideas','Support','Organization','Language']:['Reading','Analysis','Writing'];
+            const marks=names.map((label,i)=>({label,max:act?12:4,earned:act?(i===1?10:11):(i===0?3:4),note:'教师评分'}));
+            const outcome=SolveOutcomeSchema.parse({schemaVersion:1,status:'completed',warning:null,verified:true,
+                candidate:{schemaVersion:1,kind:'answer',problem:{text:'Write.',subject:'english',uncertainties:[],response:{type:'essay'}},
+                    answer:'The complete response.',steps:[],knowledgePoints:[],citationIds:[],clarificationQuestions:[]},
+                verification:{schemaVersion:1,verdict:'pass',issues:[],checked:['transcription','logic'],marks}});
+            expect(await finishJob(pool(),job,outcome,null)).toBe(true);
+            const fresh=await snapshot(pool(),student,attempt.id);
+            expect(fresh.pointReports).toBeUndefined();
+            const detail=await slotDetail(pool(),student,slot.id);
+            expect(detail.slot.presentation?.answer).toBe('The complete response.');
+            expect(JSON.stringify(detail)).not.toMatch(/satScores|actScore|教师评分|"marks"/);
+            await page.goto(origin);
+            await page.getByRole('navigation',{name:'管理导航'}).getByRole('button',{name:'实时跟踪',exact:true}).click();
+            await page.getByRole('article').filter({hasText:student.displayName}).getByRole('button',{name:'查看',exact:true}).click();
+            const result=page.getByRole('region',{name:'模拟评分 作文'});
+            await browserExpect(result).toContainText(act?'模拟 10':'已低于目标');
+            await browserExpect(result.locator('tbody tr')).toHaveCount(targets.length===1?4:3);
+            await page.setViewportSize({width:375,height:830});
+            await browserExpect(result).toContainText('保留完整作答');
+        } finally {await browser.close();}
+    },30000);
+    it('runs a private original, a body rewrite and a blind review in the worker, failing closed without marks',async ()=>{
+        await pool().query("INSERT INTO exam_app.execution_permits(role,slot_no) VALUES ('solver',1),('verifier',1)");
+        const student=await createUser(pool(),admin,{username:'worker_ap',displayName:'改写作答',roles:['student'],
+            password:'synthetic-password-123'},await hashPassword('synthetic-password-123'));
+        const template=await createTemplate(pool(),admin,{code:'worker-ap',title:'改写题组',exam:'ap',modules:[
+            {code:'frq',sectionCode:'frq',title:'简答题',questionCount:2,durationSeconds:null,subject:'math',responseKinds:['short-answer']},
+        ]});
+        const sitting=await createSitting(pool(),admin,{title:'任务验收',templateId:template.id,opensAt:new Date(Date.now()-60000).toISOString(),closesAt:null});
+        const base={sittingId:sitting.id,studentId:student.id,supportIds:[teacher.id],mode:'practice_simulation',wrongCounts:[0]};
+        const plan={module:'frq',rows:['A2','A2'],target:2,rewriteTolerance:0};
+        await expect(createAssignment(pool(),admin,{...base,pointPlans:[{...plan,rewriteTolerance:5}]})).rejects.toThrow();
+        const assignment=await createAssignment(pool(),admin,{...base,pointPlans:[plan]});
+        const started=await startAttempt(pool(),student,assignment.id);
+        const slots=(await snapshot(pool(),student,started.id)).slots;
+        const profile={provider:'fixture',baseURL:'https://fixture.invalid/v1',model:'synthetic',api:'openai-responses',contextWindow:32768,maxTokens:8192,maxTokensField:'max_tokens'};
+        const models=WebStoredModelsSchema.parse({schemaVersion:1,models:{solver:profile,verifier:{...profile,model:'blind'},backup:null},keys:{solver:'synthetic',verifier:'synthetic',backup:null}});
+        for (const [index,slot] of slots.entries()) {
+            const asset=await upload(pool(),storage,student,slot.id,randomUUID(),sampleImage);
+            await submit(pool(),student,slot.id,{requestId:randomUUID(),expectedRevision:0,kind:'initial',assetIds:[asset.id]});
+            const requests:string[]=[];
+            const solve=modelSolver(pool(),storage,models,{solver:2,verifier:2,daily:100},async (_url,init)=>{
+                requests.push(String(init?.body));
+                const value=requests.length===1?{schemaVersion:1,kind:'answer',answer:'Private proof.',steps:[],knowledgePoints:[],citationIds:[],clarificationQuestions:[],
+                    problem:{text:'Solve.',subject:'math',response:{type:'short-answer'},uncertainties:[]}}:
+                    requests.length===2?{answer:'Short result.'}:
+                    {schemaVersion:1,verdict:'pass',checked:['transcription','logic'],issues:[],
+                      ...(index===0?{marks:[{label:'A',max:2,earned:1,note:'部分得分'}]}:{})};
+                const item={type:'message',id:'msg_fixture',role:'assistant',content:[{type:'output_text',text:JSON.stringify(value),annotations:[]}]};
+                const frames=[{type:'response.created',response:{id:'resp_fixture'}},{type:'response.output_item.added',output_index:0,item:{...item,content:[]}},
+                    {type:'response.output_item.done',output_index:0,item},{type:'response.completed',response:{id:'resp_fixture',status:'completed',output:[item],usage:{input_tokens:100,output_tokens:100,total_tokens:200}}}];
+                return new Response(frames.map(frame=>'data: '+JSON.stringify(frame)+'\n\n').join(''),{headers:{'content-type':'text/event-stream'}});
+            });
+            expect(await processJob(pool(),solve,AbortSignal.timeout(12000))).toBe(true);
+            expect(requests).toHaveLength(3);
+            expect(requests[1]).toContain('Private proof.');
+            if(index===1) expect(requests[1]).toContain('A 1/2');
+            expect(requests[2]).toContain('Short result.');
+            expect(requests[2]).not.toMatch(/Private proof|practiceRewrite/);
+            const detail=await slotDetail(pool(),student,slot.id);
+            expect(JSON.stringify(detail)).not.toContain('Private proof.');
+            if (index===0) expect(detail.slot.presentation?.answer).toBe('Short result.');
+            else expect(detail.slot.presentation).toBeNull();
+        }
+        expect((await snapshot(pool(),teacher,started.id)).pointReports?.[0]).toMatchObject({allocated:0,natural:1,remaining:1});
+    },30000);
+    it('keeps a written score after a teacher rechecks an unlabelled AP short answer',async()=>{
+        const student=await createUser(pool(),admin,{username:'recheck_ap',displayName:'复核练习生',roles:['student'],
+            password:'synthetic-password-123'},await hashPassword('synthetic-password-123'));
+        const template=await createTemplate(pool(),admin,{code:'recheck-ap',title:'复核',exam:'ap',modules:[
+            {code:'frq',sectionCode:'frq',title:'简答题',questionCount:2,durationSeconds:null,subject:'math',responseKinds:['short-answer']},
+        ]});
+        const sitting=await createSitting(pool(),admin,{title:'复核',templateId:template.id,opensAt:new Date(Date.now()-60000).toISOString(),closesAt:null});
+        const assignment=await createAssignment(pool(),admin,{sittingId:sitting.id,studentId:student.id,supportIds:[teacher.id],
+            mode:'practice_simulation',wrongCounts:[0],pointPlans:[{module:'frq',rows:['A2','A2'],target:1,rewriteTolerance:0}]});
+        const attempt=await startAttempt(pool(),student,assignment.id);
+        const slot=(await snapshot(pool(),student,attempt.id)).slots[0];
+        if (!slot) throw new Error('MISSING_SLOT');
+        const job=await submitAndClaim(student,slot.id);
+        const outcome=SolveOutcomeSchema.parse({schemaVersion:1,status:'completed',warning:null,verified:true,
+            candidate:{schemaVersion:1,kind:'answer',answer:'x = 3 − 1',steps:[],knowledgePoints:[],citationIds:[],clarificationQuestions:[],
+                problem:{text:'Solve x+1=3.',subject:'math',uncertainties:[]}},
+            verification:{schemaVersion:1,verdict:'pass',checked:['transcription','logic'],issues:[],marks:[{label:'A',max:2,earned:1,note:'列式'}]}});
+        if(outcome.status!=='completed') throw new Error('MISSING_OUTCOME');
+        expect(await finishJob(pool(),job,outcome,null,{...outcome.candidate,answer:'x = 2'})).toBe(true);
+        expect(await publishedPointMarks(pool(),attempt.id,slot.id)).toHaveLength(1);
+        await teacherRun(pool(),teacher,slot.id,{requestId:randomUUID(),expectedRevision:1,expectedRunId:job.id,action:'verify'});
+        const check=await claimJob(pool());
+        if (!check || check.purpose!=='verify') throw new Error('MISSING_CHECK');
+        expect(await jobVerificationTarget(pool(),check)).toEqual(outcome.candidate);
+        expect(await finishJob(pool(),check,outcome,null)).toBe(true);
+        expect((await snapshot(pool(),teacher,attempt.id)).pointReports?.[0]).toMatchObject({remaining:1,natural:1});
+        expect(await publishedPointMarks(pool(),attempt.id,slot.id)).toHaveLength(1);
+    });
+    it('keeps a rewritten essay private until graded and never projects a missing point into the score', async ()=>{
+        const student=await createUser(pool(),admin,{username:'rewrite_sat',displayName:'改写练习生',roles:['student'],
+            password:'synthetic-password-123'},await hashPassword('synthetic-password-123'));
+        const title='改写验收';
+        const template=await createTemplate(pool(),admin,{code:'rewrite-sat',title,exam:'sat',modules:[
+            {code:'writing',sectionCode:'writing',title:'作文',questionCount:1,durationSeconds:null,subject:'english',responseKinds:['essay']},
+        ]});
+        await createExamEvent(pool(),admin,{requestId:randomUUID(),templateId:template.id,title});
+        const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome'});
+        try {
+            const page=await browser.newPage();
+            const dialog=await openWritingForm(page,student,title);
+            const rewrite=dialog.getByRole('checkbox',{name:/按目标改写/});
+            await browserExpect(rewrite).toBeChecked();
+            await dialog.getByRole('spinbutton',{name:/允许偏差/}).fill('0');
+            await dialog.getByRole('spinbutton',{name:/分析目标分/}).fill('2');
+            await dialog.getByRole('button',{name:'保存考试',exact:true}).click();
+            await browserExpect(dialog).toHaveCount(0);
+            await page.getByRole('article',{name:title,exact:true}).getByRole('button',{name:'人员与错题配置',exact:true}).click();
+            await dialog.getByRole('button',{name:'调整',exact:true}).click();
+            await browserExpect(rewrite).toBeChecked();
+            const [assignment]=await assignments(pool(),student);
+            if (!assignment) throw new Error('MISSING_ASSIGNMENT');
+            const attempt=await startAttempt(pool(),student,assignment.id);
+            const slot=(await snapshot(pool(),student,attempt.id)).slots[0];
+            if (!slot) throw new Error('MISSING_SLOT');
+            const job=await submitAndClaim(student,slot.id);
+            expect(job.pointPlans?.[0]).toMatchObject({target:{satScores:[4,2,4]},rewriteTolerance:0});
+            const marks=['Reading','Analysis','Writing'].map((label,i)=>({label,max:4,earned:i===1?3:4,note:'私有评语'}));
+            const outcome=SolveOutcomeSchema.parse({schemaVersion:1,status:'completed',warning:null,verified:true,
+                candidate:{schemaVersion:1,kind:'answer',problem:{text:'Write.',subject:'english',uncertainties:[],response:{type:'essay'}},
+                    answer:'A focused response.',steps:[],knowledgePoints:[],citationIds:[],clarificationQuestions:[]},
+                verification:{schemaVersion:1,verdict:'pass',issues:[],checked:['transcription','logic'],marks}});
+            if (outcome.status!=='completed') throw new Error('EXPECTED_ANSWER');
+            const original={...outcome.candidate,answer:'Private full reference.'};
+            expect(await publishDraft(pool(),job,original)).toBe(false);
+            expect(await publishDraft(pool(),job,outcome.candidate)).toBe(false);
+            expect(JSON.stringify(await snapshot(pool(),student,attempt.id))).not.toMatch(/Private full|focused response|rewriteTolerance/);
+            expect(await finishJob(pool(),job,outcome,null,original)).toBe(true);
+            const saved=await pool().query("SELECT private_draft->>'answer' AS answer FROM exam_app.run_results WHERE run_id=$1",[job.id]);
+            expect(saved.rows).toEqual([{answer:original.answer}]);
+            const detail=await slotDetail(pool(),student,slot.id);
+            expect(detail.slot.presentation).toMatchObject({answer:outcome.candidate.answer,simulated:true,verified:false});
+            expect(detail.outcome).toBeNull();
+            for (const actor of [student,admin]) {
+                const fresh=await snapshot(pool(),actor,attempt.id);
+                expect(JSON.stringify(fresh)).not.toContain(original.answer);
+                expect(JSON.stringify(await slotDetail(pool(),actor,slot.id))).not.toContain(original.answer);
+                if(actor===student) expect(JSON.stringify([fresh,detail])).not.toMatch(/私有评语|satScores|rewriteTolerance|pointReports/);
+                else expect(fresh.pointReports?.[0]).toMatchObject({allocated:0,gap:1,over:0,remaining:0,natural:1});
+            }
+            expect((await publishedPointMarks(pool(),job.attemptId,job.slotId))[0]?.marks).toEqual(marks);
+            expect(await jobVerificationTarget(pool(),{...job,purpose:'verify',sourceRunId:job.id})).toEqual(outcome.candidate);
+            await page.goto(origin);
+            await page.getByRole('navigation',{name:'管理导航'}).getByRole('button',{name:'实时跟踪',exact:true}).click();
+            await page.getByRole('article').filter({hasText:student.displayName}).getByRole('button',{name:'查看',exact:true}).click();
+            const result=page.getByRole('region',{name:'改写稿盲评 作文'});
+            await browserExpect(result).toContainText('超出目标区间');
+            await browserExpect(result).toContainText('分析');
+            await browserExpect(result).not.toContainText('模拟追加');
+        } finally {await browser.close();}
+    },30000);
+    it('publishes and reopens a rubric through the concrete exam form and protects it on template changes', async () => {
+        const student=await createUser(pool(),admin,{username:'writing_user',displayName:'作文考生',roles:['student'],password:'synthetic-password-123'},await hashPassword('synthetic-password-123'));
+        const section={code:'frq',sectionCode:'frq',title:'解答题',questionCount:2,durationSeconds:null,subject:'math',responseKinds:['multipart','short-answer']};
+        const template=await createTemplate(pool(),admin,{code:'ap-web',title:'输入测试',exam:'ap',modules:[section]});
+        const title='主观题分项配置';
+        const event=await createExamEvent(pool(),admin,{requestId:randomUUID(),templateId:template.id,title});
+        const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome'});
+        try {
+            const page=await browser.newPage();
+            const dialog=await openWritingForm(page,student,title);
+            const rubric=dialog.locator('textarea[name=pointRows]');
+            await rubric.fill('A2 B1');
+            await browserExpect(rubric).toHaveAttribute('aria-invalid','true');
+            await rubric.fill('A2 B1\nA2!');
+            const target=dialog.locator('input[name=pointLoss]');
+            await browserExpect(target).toHaveAttribute('max','5');
+            await target.fill('3');
+            await dialog.getByRole('button',{name:'保存考试',exact:true}).click();
+            await browserExpect(dialog).toHaveCount(0);
+            await page.getByRole('article',{name:title,exact:true}).getByRole('button',{name:'人员与错题配置',exact:true}).click();
+            await dialog.getByRole('button',{name:'调整',exact:true}).click();
+            await browserExpect(rubric).toHaveValue('A2 B1\nA2!');
+            await browserExpect(target).toHaveValue('3');
+            const smaller=await createTemplate(pool(),admin,{code:'ap-small',title:'少一道题',exam:'ap',modules:[{...section,questionCount:1}]});
+            await expect(updateExamEvent(pool(),admin,event.id,{requestId:randomUUID(),expectedVersion:1,title,templateId:smaller.id})).rejects.toThrow(/评分/);
+        } finally {await browser.close();}
+    },30000);
+    it('keeps the complete AP response, settles only a full module and isolates projected marks in Chrome', async () => {
+        const password = await hashPassword('synthetic-password-123');
+        const student = await createUser(pool(), admin, { username:'frq_user',displayName:'综合题考生',roles:['student'],password:'synthetic-password-123' }, password);
+        const template = await createTemplate(pool(),admin,{code:'frq-math',title:'分项练习',exam:'ap',modules:[
+            {code:'frq',sectionCode:'frq',title:'解答题',questionCount:2,durationSeconds:null,subject:'math',responseKinds:['multipart','short-answer']},
+        ]});
+        const sitting = await createSitting(pool(),admin,{title:'综合题验收',templateId:template.id,opensAt:new Date(Date.now()-60000).toISOString(),closesAt:null});
+        const args={sittingId:sitting.id,studentId:student.id,supportIds:[teacher.id],mode:'practice_simulation',wrongCounts:[0]};
+        const pointPlans=[{module:'frq',target:3,rows:['A2! B1 | 依据分项检查','A2']}];
+        await expect(createAssignment(pool(),admin,{...args,pointPlans,wrongCounts:[1]})).rejects.toThrow();
+        await expect(createAssignment(pool(),admin,{...args,pointPlans:[{...pointPlans[0],target:6}]})).rejects.toThrow();
+        const assignment=await createAssignment(pool(),admin,{...args,pointPlans});
+        const started=await startAttempt(pool(),student,assignment.id);
+        const attempt=await snapshot(pool(),student,started.id);
+        expect(JSON.stringify(attempt)).not.toMatch(/pointPlans|pointReports|依据分项检查/);
+        const [a,b]=attempt.slots;
+        if (!a||!b) throw new Error('MISSING_SLOTS');
+        const first=await submitAndClaim(student,a.id);
+        expect(first).toMatchObject({position:1,pointPlans,simulationModule:false});
+        const outcome=SolveOutcomeSchema.parse({schemaVersion:1,status:'completed',warning:null,verified:true,
+            candidate:{schemaVersion:1,kind:'answer',problem:{text:'Find and explain.',subject:'math',uncertainties:[],response:{type:'multipart',parts:['A','B']}},
+                answer:'Summary',parts:[{label:'B',answer:'Positive slope.'},{label:'A',answer:'3 + 4 = 7'}],steps:[],citationIds:[],knowledgePoints:[],clarificationQuestions:[]},
+            verification:{schemaVersion:1,verdict:'pass',issues:[],checked:['transcription','logic'],
+                coverage:['A','B'].map(partLabel=>({partLabel,verdict:'pass',checked:['transcription','logic']})),
+                marks:[{label:'A',max:2,earned:2,knowledge:5,solving:5,note:'公式正确'},{label:'B',max:1,earned:1,note:'推理有效'}]}});
+        if (outcome.status!=='completed') throw new Error('EXPECTED_ANSWER');
+        expect(await publishDraft(pool(),first,outcome.candidate)).toBe(true);
+        expect(await finishJob(pool(),first,outcome,null)).toBe(true);
+        expect((await snapshot(pool(),teacher,attempt.id)).pointReports?.[0]).toMatchObject({remaining:1,allocated:0});
+        const second=await submitAndClaim(student,b.id);
+        const partial=SolveOutcomeSchema.parse({schemaVersion:1,status:'completed',warning:null,verified:false,
+            candidate:{schemaVersion:1,kind:'answer',problem:{text:'Explain.',subject:'math',uncertainties:[],response:{type:'short-answer'}},
+                answer:'Evidence. '.repeat(480),steps:[],knowledgePoints:[],citationIds:[],clarificationQuestions:[]},
+            verification:{schemaVersion:1,verdict:'fail',issues:[{code:'LOGIC',message:'论据不足'}],checked:['transcription','logic'],
+                marks:[{label:'A',max:2,earned:1,note:'有结论，缺论据',knowledge:2,solving:2}]}});
+        if (partial.status!=='completed') throw new Error('EXPECTED_PARTIAL');
+        expect(await publishDraft(pool(),second,partial.candidate)).toBe(false);
+        expect(await finishJob(pool(),second,partial,null)).toBe(true);
+        const staff=await snapshot(pool(),teacher,attempt.id);
+        expect(staff.pointReports?.[0]).toMatchObject({max:5,target:3,natural:1,allocated:2,remaining:0,gap:0,
+            items:[{earned:3,extra:2},{earned:1,extra:0}]});
+        expect((await snapshot(pool(),teacher,attempt.id)).pointReports).toEqual(staff.pointReports);
+        const original=await slotDetail(pool(),student,a.id);
+        expect(original.slot.presentation).toMatchObject({answer:'A  3 + 4 = 7\n\nB  Positive slope.',verified:true,simulated:false});
+        expect(JSON.stringify(original)).not.toMatch(/pointReports|pointPlans|"marks"|公式正确/);
+        expect((await snapshot(pool(),student,attempt.id)).pointReports).toBeUndefined();
+        const browser=await chromium.launch({executablePath:'/usr/bin/google-chrome'});
+        try {
+            const page=await browser.newPage({viewport:{width:1250,height:920}});
+            expect((await page.request.post(origin+'/api/v2/auth/login',{headers:{origin},data:{username:teacher.username,password:'synthetic-password-123'}})).status()).toBe(200);
+            await page.goto(origin);
+            await page.getByRole('navigation',{name:'管理导航'}).getByRole('button',{name:'实时跟踪',exact:true}).click();
+            await page.getByRole('article').filter({hasText:student.displayName}).getByRole('button',{name:'查看',exact:true}).click();
+            const report=page.getByRole('region',{name:'模拟评分 解答题'});
+            await browserExpect(report).toContainText('预算已完成');
+            await report.locator('summary').click();
+            await browserExpect(report.locator('table')).toContainText('A −2');
+            await page.setViewportSize({width:375,height:830});
+            await browserExpect(report).toContainText('模拟得分 2 / 5');
+        } finally {await browser.close();}
+        await teacherConfirm(pool(),teacher,b.id,{requestId:randomUUID(),expectedRevision:1,expectedRunId:second.id,answer:'人工确认',selectedOptions:null,note:'重新评估'});
+        expect((await snapshot(pool(),teacher,attempt.id)).pointReports?.[0]).toMatchObject({remaining:1,allocated:0});
+    },30000);
 });

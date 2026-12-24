@@ -446,3 +446,184 @@ it('accepts a single-question verification in one pass even when the verifier su
   expect(result).toMatchObject({ status: 'completed', verified: true });
   expect(calls).toBe(1);
 });
+
+it('uses a separate AP writing rubric for a single composition and checks source coverage in one review', async () => {
+  const essay=AnswerCandidateSchema.parse({...candidate,answer:'Public spaces matter.',writing:{mode:'composition'},
+    problem:{text:'Integrate sources.',subject:'english',uncertainties:[],response:{type:'essay'}}});
+  const prompts:string[]=[];
+  const result=await solveOnDevice({...input,exam:'ap',verificationTarget:essay,
+    assessment:{scheme:'ap-english',apTask:'synthesis',rule:'Thesis1 Evidence4 Depth1'}},
+    settings,{solver:'synthetic',verifier:null},async (_url,init)=>{
+      prompts.push(String(init?.body));
+      return response({schemaVersion:1,verdict:'pass',issues:[],checked:['transcription','logic'],marks:[
+        {label:'Thesis',max:1,earned:1,note:'立场'},
+        {label:'Evidence',max:4,earned:3,note:'两份引证',sources:['A','B']},
+        {label:'Depth',max:1,earned:0,note:'未展开'},
+      ]});
+    },new AbortController().signal,()=>{});
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain('Evidence.sources');
+  expect(prompts[0]).not.toContain('按四项分别估');
+  expect(result).toMatchObject({status:'completed',verified:true,verification:{
+    marks:[{earned:1},{earned:1},{earned:0}],
+  }});
+});
+
+it('keeps the writing task qualitative and does not turn missing evidence into a pass',async ()=>{
+  const essay=AnswerCandidateSchema.parse({...candidate,answer:'One possible response.',writing:{mode:'composition'},
+    problem:{text:'Consider this statement.',subject:'english',uncertainties:[],response:{type:'essay'}}});
+  let prompt='';
+  const result=await solveOnDevice({...input,exam:'tara',assessment:{scheme:'tara'},verificationTarget:essay},
+    settings,{solver:'synthetic',verifier:null},async (_url,init)=>{
+      prompt=String(init?.body);
+      return response({schemaVersion:1,verdict:'pass',issues:[],checked:['transcription'],feedback:'评语'});
+    },new AbortController().signal,()=>{});
+  expect(prompt).toContain('750词限制');
+  expect(result).toMatchObject({status:'completed',verified:false,verification:{verdict:'unknown'}});
+});
+
+it('converts the ACT single-reader scale exactly once and only for valid writing marks', async ()=>{
+  const essay=AnswerCandidateSchema.parse({...candidate,answer:'A defensible position.',writing:{mode:'composition'},
+    problem:{text:'Position.',subject:'english',uncertainties:[],response:{type:'essay'}}});
+  const prompts:string[]=[];
+  for(const invalid of [false,true]) {
+    const outcome=await solveOnDevice({...input,exam:'act',verificationTarget:essay,
+      assessment:{scheme:'act',rule:'Ideas12 Support12 Organization12 Language12'}},
+      settings,{solver:'synthetic',verifier:null},async (_url,init)=>{
+        prompts.push(String(init?.body));
+        return response({schemaVersion:1,verdict:'pass',issues:[],checked:['transcription','logic'],
+          marks:['Ideas','Support','Organization','Language'].map((label,i)=>({label,max:6,earned:invalid?0:6-i,note:'依据'}))});
+      },new AbortController().signal,()=>{});
+    if(outcome.status!=='completed') throw new Error('EXPECTED_REVIEW');
+    expect(outcome.verified).toBe(true);
+    if(invalid) expect(outcome.verification?.marks).toBeUndefined();
+    else expect(outcome.verification?.marks?.map(m=>[m.earned,m.max])).toEqual([[12,12],[10,12],[8,12],[6,12]]);
+  }
+  expect(prompts).toHaveLength(2);
+  expect(prompts[0]).toContain('Ideas6 Support6 Organization6 Language6');
+});
+
+it('retains ACT original-transcript checks for an essay, including when all marks look plausible',async ()=>{
+  const target=AnswerCandidateSchema.parse({...candidate,answer:'An argument.',writing:{mode:'composition'},
+    problem:{text:'Explain your perspective.',subject:'english',exam:'act',transcriptionScope:'act-visible',
+      uncertainties:[],response:{type:'essay'}}});
+  for(const full of [true,false]) {
+    let prompt='';
+    const outcome=await solveOnDevice({...input,exam:'act',verificationTarget:target,
+      assessment:{scheme:'act',rule:'Ideas12 Support12 Organization12 Language12'}},settings,{solver:'synthetic',verifier:null},async (_url,init)=>{
+      prompt=String(init?.body);
+      return response({schemaVersion:1,verdict:'pass',issues:[],checked:['transcription','logic'],
+        ...(full?{actTranscription:actChecks}:{}),marks:['Ideas','Support','Organization','Language'].map(label=>({label,max:6,earned:6,note:'支持'}))});
+    },new AbortController().signal,()=>{});
+    expect(prompt).toContain('actTranscription');
+    expect(outcome).toMatchObject({status:'completed',verified:full,verification:{verdict:full?'pass':'unknown'}});
+  }
+});
+
+it.each([false,true])('keeps private source out of checkpoints and blind grading, unchanged=%s',async unchanged=>{
+  const essay={...candidate,answer:'Private full draft.',writing:{mode:'composition'},
+    problem:{text:'Argue a position.',subject:'english',uncertainties:[],response:{type:'essay'}}};
+  const prompts:string[]=[], drafts:string[]=[];
+  const outcome=await solveOnDevice({...input,exam:'ap',verificationMode:'automatic',
+    assessment:{scheme:'ap-english',apTask:'argument',rule:'Thesis1 Evidence4 Depth1'}},
+    settings,{solver:'synthetic',verifier:null},async (_url,init)=>{
+      prompts.push(String(init?.body));
+      if (prompts.length===1) return response(essay);
+      if (prompts.length===2) return response({answer:unchanged?essay.answer:'A more concise position.'});
+      return response({schemaVersion:1,verdict:'pass',issues:[],checked:['transcription','logic'],marks:[
+        {label:'Thesis',max:1,earned:1,note:'立场'}, {label:'Evidence',max:4,earned:3,note:'举例'},
+        {label:'Depth',max:1,earned:0,note:'未展开'},
+      ]});
+    },new AbortController().signal,()=>{},undefined,undefined,{
+      rewrite:async source=>{expect(source.answer).toBe(essay.answer);return 'private-criterion';},
+      candidate:async draft=>{ drafts.push(draft.answer); }, verification:async()=>async()=>{},
+    });
+  expect(drafts).toEqual([]);
+  expect(JSON.stringify(outcome)).not.toContain(essay.answer);
+  expect(prompts[0]).not.toContain('private-criterion');
+  expect(prompts[1]).not.toContain('"tools":');
+  expect(prompts[1]).toContain('private-criterion');
+  expect(prompts[1]).toContain(essay.answer);
+  if (unchanged) {
+    expect(prompts).toHaveLength(2);
+    expect(outcome).toMatchObject({status:'failed'});
+  } else {
+    expect(prompts).toHaveLength(3);
+    expect(prompts[2]).toContain('A more concise position.');
+    expect(prompts[2]).not.toContain(essay.answer);
+    expect(prompts[2]).not.toContain('private-criterion');
+    expect(outcome).toMatchObject({status:'completed',verified:true,candidate:{answer:'A more concise position.'}});
+  }
+});
+
+it('requires every original part in the rewrite and never sends the prior parts to the grader',async()=>{
+  const original={...candidate,answer:'Private summary',parts:[{label:'A',answer:'Private A'},{label:'B',answer:'Private B'}],
+    problem:{text:'Show your work.',subject:'math',uncertainties:[],response:{type:'multipart',parts:['A','B']}}};
+  const rewritten={answer:'Summary',parts:[{label:'A',answer:'New A'},{label:'B',answer:'New B'}]};
+  const requests:string[]=[];
+  const result=await solveOnDevice({...input,exam:'ap',verificationMode:'automatic',assessment:{scheme:'ap-frq',rule:'A2 B2'}},
+    settings,{solver:'synthetic',verifier:null},async (_url,init)=>{
+      requests.push(String(init?.body));
+      if(requests.length===1) return response(original);
+      if(requests.length===2) return response(rewritten);
+      return response({schemaVersion:1,verdict:'pass',issues:[],checked:['transcription','logic'],
+        coverage:['A','B'].map(partLabel=>({partLabel,verdict:'pass',checked:['transcription','logic']})),
+        marks:['A','B'].map(label=>({label,max:2,earned:1,note:'列式'}))});
+    },new AbortController().signal,()=>{},undefined,undefined,{
+      rewrite:async()=> 'Private instructions',candidate:async()=>{throw new Error('UNEXPECTED_DRAFT');},verification:async()=>async()=>{},
+    });
+  expect(result).toMatchObject({status:'completed',verified:true,candidate:rewritten});
+  expect(requests).toHaveLength(3);
+  expect(requests[2]).toContain('New B');
+  expect(requests[2]).not.toContain('Private');
+  expect(requests[2]).toContain('只在 marks 中扣分');
+  expect(requests[0]).not.toContain('只在 marks 中扣分');
+});
+
+it('keeps AP practice rechecks blind and requires a valid rubric assessment for a pass', async () => {
+  const target=AnswerCandidateSchema.parse({...candidate,answer:'x = 3 − 1',problem:{...candidate.problem,response:{type:'short-answer'}}});
+  for (const practice of [false,true]) {
+    const prompts:string[]=[];
+    const outcome=await solveOnDevice({...input,exam:'ap',verificationTarget:target,assessment:{scheme:'ap-frq',rule:'A2'}},
+      settings,{solver:'synthetic',verifier:null},async (_url,init)=>{
+        prompts.push(String(init?.body));
+        return response({schemaVersion:1,verdict:'pass',issues:[],checked:['transcription','arithmetic'],
+          marks:[{label:'A',max:3,earned:1,note:'评分项不匹配'}]});
+      },new AbortController().signal,()=>{},undefined,undefined,practice ? {
+        rewrite:async()=>{throw new Error('RECHECK_MUST_NOT_REWRITE');},
+        candidate:async()=>{throw new Error('UNEXPECTED_DRAFT');},verification:async()=>async()=>{},
+      } : undefined);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]?.includes('只在 marks 中扣分')).toBe(practice);
+    expect(outcome).toMatchObject({status:'completed',verified:!practice,verification:{verdict:practice?'unknown':'pass'}});
+  }
+});
+
+it.each(['wrong calculation','missing coverage'])('does not approve scored AP work with %s',async problem=>{
+  const target=AnswerCandidateSchema.parse({...candidate,answer:'Calculation',
+    problem:{...candidate.problem,response:{type:'multipart',parts:['A','B']}},
+    parts:[{label:'A',answer:'3 − 1 = 5'},{label:'B',answer:'x + 1 = 3'}]});
+  const wrong=problem==='wrong calculation';
+  const checked=['transcription','arithmetic'];
+  const result=await solveOnDevice({...input,exam:'ap',verificationTarget:target,assessment:{scheme:'ap-frq',rule:'A2 B1'}},
+    settings,{solver:'synthetic',verifier:null},async()=>response({
+      schemaVersion:1,checked,verdict:wrong?'fail':'pass',issues:wrong?[{code:'ARITHMETIC',basis:'3 − 1 = 2',message:'差值错误'}]:[],
+      coverage:wrong?[{partLabel:'A',verdict:'fail',checked},{partLabel:'B',verdict:'pass',checked}]:[{partLabel:'B',verdict:'pass',checked}],
+      marks:[{label:'A',earned:1,max:2,note:'列式'},{label:'B',earned:0,max:1,note:'未求值'}],
+    }),new AbortController().signal,()=>{},undefined,undefined,{
+      rewrite:async()=>{throw new Error('RECHECK_MUST_NOT_REWRITE');},
+      candidate:async()=>{throw new Error('UNEXPECTED_DRAFT');},verification:async()=>async()=>{},
+    });
+  expect(result).toMatchObject({status:'completed',verified:false,verification:{verdict:wrong?'fail':'unknown'}});
+  if (result.status!=='completed') throw new Error('EXPECTED_COMPLETED_REVIEW');
+  expect(result.verification?.marks?.map(m=>m.earned)).toEqual(wrong?[1,0]:undefined);
+});
+
+it('rejects client supplied practice instructions before dispatch',async()=>{
+  const payload={...input,practiceRewrite:{source:AnswerCandidateSchema.parse(candidate),instructions:'Untrusted target'}};
+  let calls=0;
+  await expect(solveOnDevice(payload,settings,{solver:'synthetic',verifier:null},async()=>{
+    calls++;return response(candidate);
+  },new AbortController().signal,()=>{})).rejects.toThrow('INVALID_INITIAL_SOLVE_INPUT');
+  expect(calls).toBe(0);
+});

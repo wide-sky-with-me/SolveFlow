@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ExamTypeSchema } from './exam.js';
-import { EXAM_ALLOCATION_BATCH, ExamPageQuerySchema, ExamSittingSchema, ExamTemplateSchema, examPageSchema } from './managed-exam.js';
+import { PointPlansSchema, EXAM_ALLOCATION_BATCH, ExamPageQuerySchema, ExamSittingSchema, ExamTemplateSchema, examPageSchema } from './managed-exam.js';
 const id = z.uuid(), title = z.string().trim().min(1).max(120), version = z.number().int().positive();
 const users = (max: number) => z.array(id).max(max).refine(ids => new Set(ids).size === ids.length, '不能重复选择');
 export const ExamEventCreateSchema = z.strictObject({ requestId: id, title, templateId: id });
@@ -17,7 +17,7 @@ const validWindow = (value: {
     opensAt: string;
     closesAt: string | null;
 }) => value.closesAt === null || Date.parse(value.closesAt) > Date.parse(value.opensAt);
-export const ExamConcreteCreateSchema = z.strictObject({ requestId: id, ...windowFields, studentIds: users(EXAM_ALLOCATION_BATCH).min(1), supportIds: users(32).default([]), mode: z.enum(['original', 'practice_simulation']).default('original'), wrongCounts: z.array(z.number().int().min(0).max(300)).max(16).default([]) }).refine(validWindow, '结束时间须晚于开始时间');
+export const ExamConcreteCreateSchema = z.strictObject({ requestId: id, ...windowFields, studentIds: users(EXAM_ALLOCATION_BATCH).min(1), supportIds: users(32).default([]), mode: z.enum(['original', 'practice_simulation']).default('original'), pointPlans: PointPlansSchema.optional(), wrongCounts: z.array(z.number().int().min(0).max(300)).max(16).default([]) }).refine(validWindow, '结束时间须晚于开始时间');
 export const ExamConcreteUpdateSchema = z.strictObject({ requestId: id, expectedVersion: version, ...windowFields }).refine(validWindow, '结束时间须晚于开始时间');
 export const ExamConcreteSchema = ExamSittingSchema.extend({ eventId: id, version, assignmentCount: z.number().int().nonnegative(), started: z.boolean() });
 export type ExamConcrete = z.infer<typeof ExamConcreteSchema>;
