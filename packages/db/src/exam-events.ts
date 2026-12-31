@@ -1,3 +1,4 @@
+import { FREE_BATCH_TEMPLATE_ID } from '@solveflow/contracts/managed-exam';
 // Decision: .agents/notes/implemented/architecture/2026-11-07-archived-exam-visibility.md
 // Decision: .agents/notes/implemented/architecture/2026-11-07-exam-event-hierarchy.md
 import { randomUUID } from 'node:crypto';
@@ -6,7 +7,7 @@ import { z } from 'zod';
 import { PointPlansSchema, ExamTemplateSchema, ExamPageQuerySchema, ExamUserPageSchema, ExamUserSchema, type ExamUser } from '@solveflow/contracts/managed-exam';
 import { ExamEventCreateSchema, ExamEventUpdateSchema, ExamEventMutationSchema, ExamEventSchema, ExamEventPageSchema, ExamEventPageQuerySchema, ExamEventMembersQuerySchema, ExamEventDetailSchema, ExamConcreteCreateSchema, ExamConcreteUpdateSchema, ExamConcreteSchema, ExamConcretePageSchema } from '@solveflow/contracts/exam-events';
 import { audit, conflict, event, hash, isAdmin, lockActor, one, requireManager, rows, tx, userJson, type Queryable } from './exam-store.js';
-import { checkPointPlans, insertSitting, insertAssignment, templateJson } from './exam-catalog.js';
+import { ensureFreeBatchTemplate, checkPointPlans, insertSitting, insertAssignment, templateJson } from './exam-catalog.js';
 const count = z.coerce.number().int().nonnegative();
 const eventRow = z.object({ id: z.uuid(), templateId: z.uuid(), version: z.number().int().positive(), archived: z.boolean() });
 const eventProjection = `jsonb_build_object('id',e.id,'title',e.title,'templateId',e.template_id,'templateTitle',t.title,'exam',t.exam_type,'version',e.version,'examCount',(SELECT count(*) FROM exam_app.exam_sittings s WHERE s.event_id=e.id AND s.archived_at IS NULL),'studentCount',(SELECT count(DISTINCT a.student_id) FROM exam_app.exam_assignments a JOIN exam_app.exam_sittings s ON s.id=a.sitting_id WHERE s.event_id=e.id AND s.archived_at IS NULL AND a.state<>'revoked'),'teacherCount',(SELECT count(DISTINCT f.staff_id) FROM exam_app.staff_assignments f JOIN exam_app.exam_assignments a ON a.id=f.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id WHERE s.event_id=e.id AND s.archived_at IS NULL AND a.state<>'revoked' AND f.revoked_at IS NULL),'hasStarted',EXISTS(SELECT 1 FROM exam_app.exam_attempts x JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id WHERE s.event_id=e.id))`;
@@ -58,7 +59,9 @@ async function archive(c: pg.PoolClient, actor: ExamUser, ids: string[]) {
     for (const id of ids)
         await audit(c, actor.id, 'exam.archive', id, 'sitting');
 }
-export async function createExamEvent(pool: pg.Pool, actor: ExamUser, raw: unknown) { const input = ExamEventCreateSchema.parse(raw); return mutate(pool, actor, 'event.create', input.requestId, input, async (c) => { const id = randomUUID(); const inserted = await c.query(`INSERT INTO exam_app.exam_events(id,title,template_id,manager_id) SELECT $1,$2,id,$4 FROM exam_app.exam_templates WHERE id=$3 AND state='published'`, [id, input.title, input.templateId, actor.id]); if (!inserted.rowCount)
+export async function createExamEvent(pool: pg.Pool, actor: ExamUser, raw: unknown) { const input = ExamEventCreateSchema.parse(raw); return mutate(pool, actor, 'event.create', input.requestId, input, async (c) => {
+    if (input.templateId===FREE_BATCH_TEMPLATE_ID) await ensureFreeBatchTemplate(c,actor);
+    const id = randomUUID(); const inserted = await c.query(`INSERT INTO exam_app.exam_events(id,title,template_id,manager_id) SELECT $1,$2,id,$4 FROM exam_app.exam_templates WHERE id=$3 AND state='published'`, [id, input.title, input.templateId, actor.id]); if (!inserted.rowCount)
     throw conflict('请选择有效模板。'); await audit(c, actor.id, 'event.create', id, 'event'); return { id }; }); }
 export async function examEventPage(pool: pg.Pool, actor: ExamUser, raw: unknown) {
     requireManager(actor);
@@ -92,6 +95,8 @@ export async function updateExamEvent(pool: pg.Pool, actor: ExamUser, id: string
             throw conflict('场次不存在。');
         currentVersion(parent.version, input.expectedVersion);
         if (parent.templateId !== input.templateId) {
+            if (parent.templateId===FREE_BATCH_TEMPLATE_ID || input.templateId===FREE_BATCH_TEMPLATE_ID)
+                throw conflict('已保存场次不能切换考试模式。');
             const ids = await lockExams(c, id);
             if (await started(c, ids))
                 throw conflict('已有学生参加，不能更改场次模板；名称仍可修改。');
@@ -123,6 +128,7 @@ export async function updateConcreteExam(pool: pg.Pool, actor: ExamUser, eventId
     return mutate(pool, actor, 'exam.update', input.requestId, { eventId, id, ...input }, async (c) => {
         const item = await one(c, ExamConcreteSchema, `SELECT ${concreteProjection} AS value FROM exam_app.exam_sittings s WHERE s.id=$1 AND s.event_id=$2 AND s.archived_at IS NULL FOR UPDATE OF s`, [id, eventId]);
         currentVersion(item.version, input.expectedVersion);
+        if (item.templateId===FREE_BATCH_TEMPLATE_ID && input.closesAt!==null) throw conflict('自由批次须由人工提交。');
         const changed = Date.parse(item.opensAt) !== Date.parse(input.opensAt) || (item.closesAt === null) !== (input.closesAt === null) || item.closesAt !== null && input.closesAt !== null && Date.parse(item.closesAt) !== Date.parse(input.closesAt);
         if (changed) {
             await lockExams(c, eventId, id);

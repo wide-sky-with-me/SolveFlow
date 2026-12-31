@@ -69,6 +69,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.card.event-record {
+  padding-block: 18px;
+  margin-bottom: 14px;
+}
+
 .event-record h3 {
   margin: 0;
   font-size: 16px;
@@ -77,6 +82,7 @@
 
 .event-record .section-head {
   gap: 12px;
+  margin-bottom: 8px;
 }
 
 .event-record .section-head h3 {
@@ -85,6 +91,7 @@
 }
 
 .event-record p {
+  margin: 0 0 6px;
   font-size: 13px;
   overflow-wrap: anywhere;
 }
@@ -99,7 +106,7 @@
 }
 
 .event-record-actions button {
-  min-height: 40px;
+  min-height: 44px;
   padding: 8px 12px;
   font-size: 13px;
 }

@@ -135,21 +135,24 @@ export function maxPoints(rows:string[]) {
   return rows.reduce((n,r)=>n+(parseRule(r)?.points.reduce((a,p)=>a+p.max,0)??0),0);
 }
 
-function writingReport(module:string, goal:z.infer<typeof writingTarget>, review:unknown, tolerance?:number):PointReport {
-  const act='actScore' in goal;
+function writingReport(module:string, goal:z.infer<typeof writingTarget>|number, review:unknown, tolerance?:number):PointReport {
+  const act=typeof goal!=='number' && 'actScore' in goal;
+  const bands=typeof goal!=='number' && 'satScores' in goal ? goal.satScores : undefined;
   const exam=act?'act':'sat';
   const marks=validatedMarks(writingRule(exam)??'',review,minimumMark(exam));
-  const target=12-(act?goal.actScore:goal.satScores.reduce((sum,n)=>sum+n,0));
+  let target:number;
+  if (typeof goal==='number') target=goal;
+  else target=12-('actScore' in goal?goal.actScore:goal.satScores.reduce((sum,n)=>sum+n,0));
   if (!marks) return {module,rewriteTolerance:tolerance,max:12,target,remaining:1,natural:0,allocated:0,over:0,gap:target,
     items:[{position:1,max:12,earned:null,extra:0,deductions:[]}]};
 
   const dimensions=marks.map((m,i)=>({
-    label:m.label,earned:m.earned,simulated:m.earned,goal:act?null:goal.satScores[i]??null,
+    label:m.label,earned:m.earned,simulated:m.earned,goal:bands?.[i]??null,
   }));
   const raw=dimensions.reduce((sum,d)=>sum+d.earned,0);
   if (tolerance!==undefined) {
     const earned=act?Math.round(raw/4):raw;
-    const differences=act?[earned-goal.actScore]:dimensions.map(d=>d.earned-(d.goal??d.earned));
+    const differences=bands?dimensions.map(d=>d.earned-(d.goal??d.earned)):[earned-(12-target)];
     return {module,max:12,target,natural:12-earned,allocated:0,remaining:0,dimensions,rewriteTolerance:tolerance,
       gap:differences.reduce((n,d)=>n+Math.max(0,d-tolerance),0),
       over:differences.reduce((n,d)=>n+Math.max(0,-d-tolerance),0),
@@ -195,7 +198,9 @@ export function pointReport(plan:PointPlan, reviews: readonly unknown[], minimum
 
 function scorePlan(plan:PointPlan, reviews: readonly unknown[], minimum:number, planning:boolean): PointReport {
   const {module,target,rows} = plan;
-  if (typeof target!=='number') return writingReport(module,target,reviews[0],plan.rewriteTolerance);
+  const satTotal=plan.rewriteTolerance!==undefined && minimum===minimumMark('sat') &&
+    rows.length===1 && rows[0]===writingRule('sat');
+  if (typeof target!=='number' || satTotal) return writingReport(module,target,reviews[0],plan.rewriteTolerance);
   const groups:{index:number; label:string; cap:number; step:number; weight:number; bonus:number}[] = [];
   const items: PointReport['items'] = rows.map((line,index)=>{
     const marks = validatedMarks(line,reviews[index],minimum);
@@ -262,9 +267,16 @@ export function rewriteGoal(exam:string, plan:PointPlan, position:number, review
       const [Reading,Analysis,Writing]=target.satScores;
       return {Reading,Analysis,Writing};
     }
-    // A single ACT reader awards whole bands. An odd target needs two upper and two lower bands.
+    // A 3/3/3/2 reader plan estimates 5.5 before rounding. One band can rise and still yield 6.
+    if (target.actScore===6) return {Ideas:6,Support:6,Organization:6,Language:4};
+    // A single ACT reader awards whole bands. Split odd targets across adjacent bands.
     const low=target.actScore-target.actScore%2,high=2*target.actScore-low;
     return {Ideas:high,Support:low,Organization:high,Language:low};
+  }
+  if (exam==='sat') {
+    if (line!==writingRule('sat') || plan.rows.length!==1 || target>maxLoss(exam,plan.rows)) return;
+    const average=(12-target)/3;
+    return {Reading:Math.ceil(average),Analysis:Math.floor(average),Writing:Math.round(average)};
   }
   const minimum=minimumMark(exam);
   let remaining=target;

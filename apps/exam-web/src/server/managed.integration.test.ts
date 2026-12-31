@@ -137,7 +137,8 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
     it('keeps legacy migrations intact and resume does not duplicate slots', async () => {
         expect((await startAttempt(pool(), student, assignmentId)).id).toBe(attemptId);
         expect((await snapshot(pool(), student, attemptId)).slots).toHaveLength(5);
-        expect((await pool().query('SELECT count(*) FROM solveflow_migrations')).rows[0]?.count).toBe('19');
+        expect((await pool().query('SELECT count(*) FROM solveflow_migrations')).rows[0]?.count).toBe('22');
+        expect((await pool().query('SELECT count(*) FROM exam_app.question_slot_records WHERE attempt_id=$1 AND removed_at IS NULL', [attemptId])).rows[0]?.count).toBe('5');
         expect((await pool().query('SELECT simulation_version FROM exam_app.answer_plans WHERE attempt_id=$1', [attemptId])).rows).toEqual([{ simulation_version: 1 }]);
         expect((await pool().query('SELECT e.id,e.title,s.event_id FROM exam_app.exam_sittings s JOIN exam_app.exam_events e ON e.id=s.event_id WHERE s.id=$1', [sittingId])).rows[0]).toMatchObject({ id: sittingId, event_id: sittingId, title: '合成考试' });
         expect((await pool().query('SELECT count(*) FROM solveflow_migrations WHERE version<=7')).rows[0]?.count).toBe('7');
@@ -3313,7 +3314,10 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
                 expect(await selectedAnswer.innerText()).toContain('待核验');
                 await f.page.getByRole('button',{name:'总览',exact:true}).click(); await question(5).click(); await f.page.locator('.capture-box h2').getByText('第5题',{exact:true}).waitFor(); await f.page.getByRole('button',{name:'总览',exact:true}).click();
                 expect(await question(5).getAttribute('aria-current')).toBe('step'); expect(await question(5).innerText()).toContain('出错'); expect(await question(5).getByLabel('待处理').count()).toBe(1); expect(await question(1).getAttribute('aria-current')).toBeNull();
-                flowAnswer(failed,'B','重新核验通过'); await f.sync(); await expect.poll(()=>question(5).innerText()).toContain('出错');
+                flowAnswer(failed,'B','重新核验通过'); await f.sync();
+                // The previous answer D already showed an error. Wait for B before clearing the incident.
+                await expect.poll(()=>question(5).innerText()).toContain('B');
+                await expect.poll(()=>question(5).innerText()).toContain('出错');
                 f.current.alerts=[]; second.status='queued'; third.status='revising'; await f.sync();
                 await expect.poll(()=>question(5).innerText()).toContain('通过'); expect(await question(5).getByLabel('待处理').count()).toBe(0);
                 expect(await question(5).getAttribute('aria-current')).toBe('step'); expect(await question(2).innerText()).toContain('正在回答'); expect(await question(3).getAttribute('title')).toContain('修正中');
@@ -3423,7 +3427,9 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
             try {
                 await f.page.goto('http://127.0.0.1:3199/');
                 const answer = f.page.locator('.current-answer'), choice = answer.locator('.answer-choice-text');
-                await answer.locator('.answer-summary > p .mfrac').waitFor();
+                const explanation = answer.locator('.answer-explanation');
+                await explanation.locator('.mfrac').waitFor({ state: 'attached' });
+                expect(await explanation.isVisible()).toBe(false);
                 await choice.waitFor();
                 const screens = join(process.cwd(), '.runtime/exam-choice-math');
                 await mkdir(screens, { recursive: true });
@@ -3437,6 +3443,7 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
                     expect(await choice.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && document.documentElement.scrollWidth <= innerWidth)).toBe(true);
                 }
                 await answer.locator('summary').filter({hasText: '题目详情'}).click();
+                await explanation.locator('.mfrac').waitFor();
                 await answer.locator('.option.selected .mfrac').waitFor();
                 expect(await answer.locator('.option .sqrt').count()).toBeGreaterThan(0);
                 expect(await answer.locator('.katex-error').count()).toBe(0);
@@ -3473,6 +3480,9 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
                 await f.page.goto('http://127.0.0.1:3199/');
                 const answer = f.page.locator('.current-answer'), preview = answer.locator('.answer-choice-text');
                 await preview.waitFor(); expect(await preview.innerText()).toContain('Exposure to the treatment');
+                expect(await answer.locator('.question-summary-text').innerText()).toBe('合成题干');
+                const reason = answer.getByText('合成解释：选择支持研究假设的观察。', { exact: true });
+                expect(await reason.isVisible()).toBe(false);
                 expect(await answer.locator('.answer-options').innerText()).toBe('B');
                 expect(await preview.getAttribute('title')).toBe(content);
                 expect(await answer.locator('.answer-question-details').getAttribute('open')).toBeNull();
@@ -3486,6 +3496,7 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
                 }
                 await f.sync(); await answer.locator('.answer-question-details > summary').click();
                 await answer.getByRole('region', { name: '识别题目', exact: true }).waitFor(); expect(reads).toBe(1);
+                await reason.waitFor();
                 await f.page.getByRole('button', { name: '下一题', exact: true }).click();
                 await expect.poll(() => answer.locator('.answer-choice-row').count()).toBe(2);
                 await answer.locator('.answer-choice-text .katex').waitFor();
@@ -3513,11 +3524,14 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
                 await answer.locator('.answer-question-details > summary').click(); await answer.getByRole('alert').waitFor();
                 expect(await answer.locator('.answer-choice-text').count()).toBe(0);
                 expect(await answer.innerText()).not.toContain('迟到的第一题选项');
+                expect(await answer.locator('.question-summary').count()).toBe(0);
                 fail = false; await answer.getByRole('button', { name: '重新读取题目', exact: true }).click();
                 await answer.locator('.answer-choice-text').getByText('当前第二题选项', { exact: true }).waitFor();
                 second.revision++; second.runId = randomUUID(); second.presentation = null; second.status = 'verifying'; await f.sync();
                 await answer.getByText('校验中', { exact: true }).waitFor(); expect(await answer.locator('.answer-choice-text').count()).toBe(0);
                 expect(await answer.innerText()).not.toContain('当前第二题选项'); expect(f.errors).toEqual([]);
+                expect(await answer.locator('.question-summary').count()).toBe(0);
+                expect(await answer.locator('.answer-question-details').getAttribute('open')).toBeNull();
             } finally { release(); await f.browser.close(); }
         });
         it(`console: student flow: answer waits for manual Next and reload keeps the viewed question in ${engine}`, async () => {
@@ -3598,14 +3612,22 @@ describe.skipIf(!url)('managed exams isolated transactions and HTTP', () => {
                 await f.page.goto('http://127.0.0.1:3199/'); await f.page.locator('.current-answer summary').filter({ hasText: '题目详情' }).click(); await expect.poll(() => readingStarted, { timeout: 3000 }).toBe(true);
                 await f.page.getByRole('button', { name: '下一题', exact: true }).click();
                 await f.page.locator('.current-answer').getByText('ANSWER TWO', { exact: true }).waitFor(); await f.page.locator('.current-answer summary').filter({ hasText: '题目详情' }).click(); release();
-                await f.page.locator('.current-answer').getByText('题干 ' + b.id, { exact: true }).waitFor();
+                const question = f.page.locator('.current-answer .question-content').getByText('题干 ' + b.id, { exact: true });
+                await question.waitFor();
+                const excerpt = f.page.locator('.current-answer .question-summary-text');
+                expect(await excerpt.innerText()).toBe('题干 ' + b.id);
                 expect(await f.page.locator('.current-answer').innerText()).not.toContain('ANSWER ONE');
                 b.revision = 2; b.runId = randomUUID(); b.status = 'verifying'; b.presentation = null; await f.sync();
                 await f.page.getByText('校验中', { exact: true }).waitFor(); expect(await f.page.locator('.current-answer').innerText()).not.toContain('ANSWER TWO');
                 b.status = 'completed'; b.presentation = { answer: 'UPDATED ANSWER', selectedOptions: ['D'], simulated: false, verified: true, humanConfirmed: false, notAppliedReason: null }; fail = true; await f.sync();
                 await f.page.locator('.current-answer').getByText('UPDATED ANSWER', { exact: true }).waitFor();
                 await f.page.locator('.current-answer').getByRole('alert').waitFor(); fail = false;
-                await f.page.getByRole('button', { name: '重新读取题目', exact: true }).click(); await f.page.locator('.current-answer').getByText('题干 ' + b.id, { exact: true }).waitFor();
+                await f.page.getByRole('button', { name: '重新读取题目', exact: true }).click();
+                await excerpt.waitFor();
+                expect(await excerpt.innerText()).toBe('题干 ' + b.id);
+                expect(await question.isVisible()).toBe(false);
+                await f.page.locator('.current-answer .answer-question-details > summary').click();
+                await question.waitFor();
                 expect(f.errors).toEqual([]);
             } finally { release(); await f.browser.close(); }
         });

@@ -300,3 +300,5 @@ export const NativePdfInputSchema = z.strictObject({
 }).refine(value => value.mode === 'answers' ? value.copies.length > 0 : !value.copies.length && !value.markIncorrect, '导出内容与副本设置不一致');
 export type NativePdfInput = z.infer<typeof NativePdfInputSchema>;
 export const NATIVE_PDF_CHUNK_CHARACTERS = 32768;
+export * from './batch-import-placement.js';
+export * from './batch-photo-order.js';

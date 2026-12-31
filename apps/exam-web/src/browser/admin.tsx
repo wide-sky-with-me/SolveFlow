@@ -1,10 +1,11 @@
+import { ManagementTabs } from './management-tabs.js';
 import { ConsoleViews, newViews, useConsoleRoute } from './console-view.js';
 import { Select } from '@solveflow/web-ui/select';
 import { Monitor } from './monitor.js';
 import { IssueQueue } from './issue-queue.js';
 import { Dashboard } from './dashboard.js';
 import { CatalogPicker } from './template-picker.js';
-import { useState, type FormEvent } from 'react';
+import { useState, type CSSProperties, type FormEvent } from 'react';
 import { ExamUserSchema, type ExamUser } from '@solveflow/contracts/managed-exam';
 import { EXAM_LABELS, ExamTypeSchema } from '@solveflow/contracts/exam';
 import { Icon } from '@solveflow/web-ui/icons';
@@ -23,11 +24,16 @@ export function Admin({ user, collapsed=false, mobileNav=false, onNavClose=()=>{
     const [dialog,setDialog]=useState<'user'|'sitting'|'template'|'catalog'|null>(null),[editing,setEditing]=useState<ExamUser|null>(null),[busy,setBusy]=useState(false),[watch,setWatch]=useState<string|null>(null),[watchSlot,setWatchSlot]=useState<string|undefined>(undefined);
     const [templateChoice,setTemplateChoice]=useState(''),[allocationSitting,setAllocationSitting]=useState<string|null>(null);
     const [attentionSpace,setAttentionSpace]=useState(0);
+    const reminderStyle = {paddingBottom: attentionSpace, '--reminder-space': attentionSpace + 'px'};
     const manager=user.roles.includes('manager')||user.roles.includes('admin');
     function refresh(){setVersion(value=>value+1);}
     function watchStudent(id:string){setWatchSlot(undefined);setWatch(id);}
-    const nav=[['overview','看板首页'],['tracking','实时跟踪'],['issues','待处理题'],...(manager?[['users','用户管理'],['sittings','考试安排']]:[]),...(user.roles.includes('admin')?[['practice','临时答题记录'],['models','服务配置'],['roles','角色权限']]:[])];
-    const {page, setPage, tab, setTab} = useConsoleRoute(nav.map(([id]) => id ?? 'overview'));
+    const nav = [
+        ['overview','看板首页','grid'], ['tracking','实时跟踪','monitor'], ['issues','待处理题','alert'],
+        ...manager ? [['users','用户管理','users'], ['sittings','考试安排','book']] as const : [],
+        ...user.roles.includes('admin') ? [['practice','临时答题记录','history'], ['models','服务配置','pulse'], ['roles','角色权限','key']] as const : [],
+    ] as const;
+    const {page, setPage, tab, setTab} = useConsoleRoute(nav.map(([id]) => id));
     async function submitForm(event:FormEvent<HTMLFormElement>){
         event.preventDefault();if(busy)return;const form=new FormData(event.currentTarget),value=(key:string)=>String(form.get(key)??'');setBusy(true);setError('');
         try{
@@ -43,8 +49,9 @@ export function Admin({ user, collapsed=false, mobileNav=false, onNavClose=()=>{
             setDialog(null);setEditing(null);await refresh();
         }catch(error){setError(error instanceof Error?error.message:'操作失败。');}finally{setBusy(false);}
     }
-    const navigation=<nav aria-label="管理导航">{nav.map(([id,title])=><button key={id} aria-label={title} title={collapsed?title:undefined} aria-current={page===id?'page':undefined} className={page===id?'selected':''} onClick={()=>{setPage(id??'overview');if(id==='issues'){setIssueFilter('');setIssueScene('');}if(id==='tracking')setTrackingScene('');setError('');onNavClose();}}><Icon name={id==='overview'?'grid':id==='issues'?'alert':id==='tracking'?'history':id==='users'?'users':id==='models'?'pulse':'book'}/><span className="nav-label">{title}</span></button>)}</nav>;
-    return <ConsoleViews.Provider value={views}><div className={'admin-shell'+(collapsed?' sidebar-collapsed':'')}><aside className="sidebar">{navigation}</aside>{mobileNav&&<Dialog title="导航" className="navigation-drawer" onClose={onNavClose}>{navigation}</Dialog>}<main className="admin-content" style={attentionSpace?{paddingBottom:attentionSpace}:undefined} aria-label={nav.find(item=>item[0]===page)?.[1]}>
+    const navStyle: CSSProperties & { '--nav-row': number } = { '--nav-row': nav.findIndex(([id]) => id === page) };
+    const navigation=<nav aria-label="管理导航" style={navStyle}>{nav.map(([id,title,icon])=><button key={id} aria-label={title} title={collapsed?title:undefined} aria-current={page===id?'page':undefined} className={page===id?'selected':''} onClick={()=>{setPage(id);if(id==='issues'){setIssueFilter('');setIssueScene('');}if(id==='tracking')setTrackingScene('');setError('');onNavClose();}}><Icon name={icon}/><span className="nav-label">{title}</span></button>)}</nav>;
+    return <ConsoleViews.Provider value={views}><div className={'admin-shell'+(collapsed?' sidebar-collapsed':'')}><aside className="sidebar">{navigation}</aside>{mobileNav&&<Dialog title="导航" className="navigation-drawer" onClose={onNavClose}>{navigation}</Dialog>}<main className="admin-content" style={attentionSpace ? reminderStyle : undefined} aria-label={nav.find(item=>item[0]===page)?.[1]}>
     <ErrorText error={dialog?'':error}/>
     <div className="workspace-view" key={page}>
     {page==='overview'&&<Dashboard onWatch={watchStudent} onIssues={(reason,sitting)=>{views.issues={};setIssueFilter(reason??'');setIssueScene(sitting??'');setPage('issues');}} onViewAll={sitting=>{views.tracking={};setTrackingScene(sitting);setPage('tracking');}}/>}
@@ -53,7 +60,11 @@ export function Admin({ user, collapsed=false, mobileNav=false, onNavClose=()=>{
     {page==='practice'&&user.roles.includes('admin')&&<PracticeList/>}
     {page==='issues'&&<IssueQueue key={JSON.stringify([issueFilter,issueScene])} initialReason={issueFilter} initialSitting={issueScene} onOpen={item=>{setWatchSlot(item.slotId);setWatch(item.attemptId);}}/>}
     {page==='users'&&<UserList version={version} admin={user.roles.includes('admin')} currentUserId={user.id} onCreate={()=>{setEditing(null);setDialog('user');setError('');}} onEdit={person=>{setEditing(person);setDialog('user');setError('');}}/>}
-    {page==='sittings'&&<><div className="management-tabs" role="tablist" aria-label="考试管理">{[['sittings','场次'],['assignments','分配记录'],['templates','考试模板']].map(([id,title])=><button role="tab" key={id} aria-selected={tab===id} className={tab===id?'selected':''} onClick={()=>setTab(id??'sittings')}>{title}</button>)}</div>{tab==='sittings'?<ExamEvents onManage={setAllocationSitting} createTemplate={dialog==='sitting'?templateChoice:null} onCreateClose={()=>setDialog(null)} onSaved={refresh}/>:tab==='assignments'?<AssignmentList version={version} onWatch={watchStudent} onManage={setAllocationSitting}/>:<TemplateList version={version} actions={<><button className="secondary" onClick={()=>setDialog('template')}>自定义模板</button><button className="primary" onClick={()=>setDialog('catalog')}><Icon name="plus"/>选择考试模板</button></>} onUse={item=>{setTemplateChoice(item.id);setDialog('sitting');setTab('sittings');}}/>}</>}
+    {page==='sittings'&&<><ManagementTabs label="考试管理" value={tab} onChange={setTab} tabs={[
+            { value: 'sittings', label: '场次' },
+            { value: 'assignments', label: '分配记录' },
+            { value: 'templates', label: '考试模板' },
+        ]}/>{tab==='sittings'?<ExamEvents onManage={setAllocationSitting} createTemplate={dialog==='sitting'?templateChoice:null} onCreateClose={()=>setDialog(null)} onSaved={refresh}/>:tab==='assignments'?<AssignmentList version={version} onWatch={watchStudent} onManage={setAllocationSitting}/>:<TemplateList version={version} actions={<><button className="secondary" onClick={()=>setDialog('template')}>自定义模板</button><button className="primary" onClick={()=>setDialog('catalog')}><Icon name="plus"/>选择考试模板</button></>} onUse={item=>{setTemplateChoice(item.id);setDialog('sitting');setTab('sittings');}}/>}</>}
     {page==='roles'&&user.roles.includes('admin')&&<RolePermissions currentUser={user} onUsersChanged={refresh}/>}
     </div>
     {dialog==='catalog'&&<CatalogPicker onClose={()=>{setDialog(null);void refresh();}}/>}

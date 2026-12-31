@@ -1,3 +1,4 @@
+import { FREE_BATCH_TEMPLATE_ID } from '@solveflow/contracts/managed-exam';
 // Decision: .agents/notes/implemented/architecture/2026-11-04-exam-timing.md
 import type pg from 'pg';
 import { z } from 'zod';
@@ -28,13 +29,14 @@ export async function endExamAttempt(pool: pg.Pool, actor: ExamUser, attemptId: 
     await lockActor(c, actor);
     const assignmentId = await one(c, z.uuid(), 'SELECT assignment_id AS value FROM exam_app.exam_attempts WHERE id=$1', [attemptId]);
     await scope(c, actor, assignmentId);
-    const attempt = await one(c, z.object({ studentId: z.uuid(), ended: z.boolean(), expired: z.boolean() }), `SELECT jsonb_build_object('studentId',x.student_id,'ended',x.ended_at IS NOT NULL,'expired',coalesce(a.closes_at<=now(),false)) AS value FROM exam_app.exam_attempts x JOIN exam_app.exam_assignments a ON a.id=x.assignment_id WHERE x.id=$1 FOR UPDATE OF x`, [attemptId]);
+    const attempt = await one(c, z.object({ studentId: z.uuid(), freeBatch: z.boolean(), ended: z.boolean(), expired: z.boolean() }), `SELECT jsonb_build_object('studentId',x.student_id,'freeBatch',x.template_id='${FREE_BATCH_TEMPLATE_ID}','ended',x.ended_at IS NOT NULL,'expired',coalesce(a.closes_at<=now(),false)) AS value FROM exam_app.exam_attempts x JOIN exam_app.exam_assignments a ON a.id=x.assignment_id WHERE x.id=$1 FOR UPDATE OF x`, [attemptId]);
     await scope(c, actor, assignmentId);
     if (attempt.ended) return { id: attemptId };
     const reason = attempt.expired ? 'deadline' : actor.id === attempt.studentId ? 'student' : 'teacher';
     await c.query(`UPDATE exam_app.exam_attempts x SET state='closed',ended_at=greatest(x.started_at,least(now(),a.closes_at)),end_reason=$2,ended_by=$3,finished_at=coalesce(x.finished_at,now()),version=x.version+1 FROM exam_app.exam_assignments a WHERE x.id=$1 AND a.id=x.assignment_id`, [attemptId, reason, actor.id]);
     await c.query(`UPDATE exam_app.exam_assignments SET state='completed' WHERE id=$1 AND state='assigned'`, [assignmentId]);
-    await c.query(`UPDATE exam_app.answer_runs r SET status='cancelled',cancel_requested_at=now(),finished_at=now(),error_code='CANCELLED' FROM exam_app.question_slots q WHERE q.attempt_id=$1 AND r.slot_id=q.id AND r.finished_at IS NULL`, [attemptId]);
+    // Seal free batches immediately. Already accepted jobs retain their existing leases and budgets.
+    if (!attempt.freeBatch) await c.query(`UPDATE exam_app.answer_runs r SET status='cancelled',cancel_requested_at=now(),finished_at=now(),error_code='CANCELLED' FROM exam_app.question_slots q WHERE q.attempt_id=$1 AND r.slot_id=q.id AND r.finished_at IS NULL`, [attemptId]);
     await event(c, attemptId, 'attempt.ended');
     await audit(c, actor.id, 'attempt.end', attemptId, 'attempt');
     return { id: attemptId };

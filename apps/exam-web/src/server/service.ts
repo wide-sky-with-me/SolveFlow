@@ -10,16 +10,18 @@ import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { Pool } from 'pg';
 import { EXAM_SOURCE_IMAGE_BYTES, ExamAssignmentSchema, ExamAssignmentPageQuerySchema, ExamLoginSchema, ExamUserCreateSchema, ExamUserUpdateSchema, ExamMediaViewSchema } from '@solveflow/contracts/managed-exam';
-import { EXAM_ANSWER_VALUES_HEADER } from '@solveflow/contracts/managed-exam';
+import { practiceReply } from './question-level.js';
+import { EXAM_ANSWER_VALUES_HEADER, EXAM_MATERIAL_COUNT, EXAM_QUESTION_LEVEL_HEADER } from '@solveflow/contracts/managed-exam';
 import { allocationPage, publishSitting, addSittingStudents, updateAllocationStaff, updateAllocationState } from '@solveflow/db';
 import { userPage, templatePage, sittingPage, assignmentPage, progressPage, studentChoicePage, dashboardSittingPage, assignments, authenticate, authenticateSession, createAssignment, createSession, createSitting, createTemplate, createUser, enterModule, events, EXAM_SESSION_IDLE_SECONDS, ExamError, forbidden, forceLogoutUser, hash, isManager, listUsers, logoutSession, progress, loginThrottle, loginAccountThrottle, recordLoginFailure, one, rows, sittings, slotDetail, snapshot, startAttempt, submissionReceipt, submit, templates, updateUser, userById, cancelJob } from '@solveflow/db';
 import { buildCatalogTemplate, EXAM_CATALOG } from '@solveflow/contracts/exam-catalog';
 // Decision: .agents/notes/implemented/architecture/2026-11-06-student-rerun.md
 import { hasAvailableExam, endExamAttempt, studentRun, teacherRun, teacherConfirm, deferSlot, navigateAttempt, issueQueue, readResolution, readAnswerRevision, dashboard } from '@solveflow/db';
-import { upload, uploadAttemptMaterial, imageAccess } from './images.js';
+import { editFreeBatch, importFreeBatch } from '@solveflow/db';
+import { uploadFreeBatchImage, upload, uploadAttemptMaterial, imageAccess } from './images.js';
 import type { ExamStorage } from './storage.js';
 import { clientAddressResolver } from './client-address.js';
-import { ExamPracticeRequestSchema } from '@solveflow/contracts/exam-practice';
+import { ExamPracticeRequestSchema, PRACTICE_IMAGE_FIELD, PracticeMaterialIndexSchema } from '@solveflow/contracts/exam-practice';
 import type { PracticeJobs } from './practice.js';
 import { practicePage } from '@solveflow/db';
 import { practiceDetail, practiceImage, recordPractice } from './practice-records.js';
@@ -85,6 +87,25 @@ export async function readBytes(request: Request, max: number) {
         await reader.cancel();
         reader.releaseLock();
     }
+}
+async function readPracticeImages(request: Request, type: string) {
+    if (type.startsWith('image/')) return readBytes(request, EXAM_SOURCE_IMAGE_BYTES);
+    if (!type.startsWith('multipart/form-data;')) throw new ExamError(415, 'IMAGE_TYPE', '请选择图片。');
+    // Read through the same timed, bounded stream as a single photo before parsing multipart.
+    const bytes = await readBytes(request, EXAM_SOURCE_IMAGE_BYTES + 65536);
+    const form = await new Response(bytes, { headers: { 'content-type': type } }).formData();
+    const images: Uint8Array[] = [];
+    let size = 0;
+    for (const [field, file] of form) {
+        if (images.length >= EXAM_MATERIAL_COUNT + 1)
+            throw new ExamError(400, 'PRACTICE_IMAGES', '每题最多附加 ' + EXAM_MATERIAL_COUNT + ' 张补图。');
+        if (field !== PRACTICE_IMAGE_FIELD || typeof file === 'string' || !file.type.startsWith('image/'))
+            throw new ExamError(400, 'PRACTICE_IMAGES', '请选择题图和补图。');
+        size += file.size;
+        if (size > EXAM_SOURCE_IMAGE_BYTES) throw new ExamError(413, 'BODY_LIMIT', '单题上传图片合计超过 10 MiB。');
+        images.push(new Uint8Array(await file.arrayBuffer()));
+    }
+    return images;
 }
 async function jsonBody(request: Request) { if (!request.headers.get('content-type')?.startsWith('application/json'))
     throw new ExamError(415, 'CONTENT_TYPE', '请求格式无效。'); try {
@@ -174,20 +195,23 @@ export function createExamService(options: ExamServiceOptions) {
         const practice = options.practice;
         if (!practice || options.canSolve && !options.canSolve()) throw new ExamError(503, 'SOLVING_UNAVAILABLE', '答题服务尚未配置，请联系管理员。');
         const request = ExamPracticeRequestSchema.parse({ requestId: c.req.header('x-request-id'), exam: c.req.header('x-exam-type') });
-        if (!c.req.header('content-type')?.startsWith('image/')) throw new ExamError(415, 'IMAGE_TYPE', '请选择图片。');
+        const type = c.req.header('content-type') ?? '';
         const authorize = async () => {
             await practiceUser(cookie);
             const scheduled = await hasAvailableExam(pool, user.id);
             if (scheduled) throw new ExamError(409, 'EXAM_AVAILABLE', '当前已有考试安排，请进入考试拍题。');
         };
         await authorize();
-        return c.json(await practice.start(user.id, request, () => readBytes(c.req.raw, EXAM_SOURCE_IMAGE_BYTES), authorize,
-            bytes=>recordPractice(pool,options.storage,user.id,request,bytes)), 202);
+        const snapshot = await practice.start(user.id, request, () => readPracticeImages(c.req.raw, type), authorize,
+            (bytes,materials)=>recordPractice(pool,options.storage,user.id,request,bytes,materials));
+        return c.json(practiceReply(snapshot, c.req.header(EXAM_QUESTION_LEVEL_HEADER) === '1'), 202);
     });
     app.get('/api/v2/admin/practice/page',async c=>c.json(await practicePage(pool,(await auth(c)).user,c.req.query())));
-    app.get('/api/v2/admin/practice/:id',async c=>c.json(await practiceDetail(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')))));
+    app.get('/api/v2/admin/practice/:id',async c=>c.json(await practiceDetail(pool,(await auth(c)).user,
+        z.uuid().parse(c.req.param('id')),c.req.query('review')==='1',c.req.query('materials')==='1')));
     app.get('/api/v2/admin/practice/:id/image',async c=>{
-        const access=await practiceImage(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')));
+        const access=await practiceImage(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),
+            PracticeMaterialIndexSchema.optional().parse(c.req.query('material')));
         const body=c.req.method==='HEAD'?null:await media.read(access,false,c.req.raw.signal);
         return new Response(body,{headers:{'content-type':'image/jpeg','cache-control':'private, no-store','content-length':String(access.byteSize)}});
     });
@@ -195,13 +219,13 @@ export function createExamService(options: ExamServiceOptions) {
         const { user } = await auth(c);
         if (!user.roles.includes('student')) throw forbidden();
         if (!options.practice) throw new ExamError(503, 'SOLVING_UNAVAILABLE', '临时答题暂不可用。');
-        return c.json(options.practice.status(user.id, z.uuid().parse(c.req.param('id'))));
+        return c.json(practiceReply(options.practice.status(user.id, z.uuid().parse(c.req.param('id'))), c.req.header(EXAM_QUESTION_LEVEL_HEADER) === '1'));
     });
     app.post('/api/v2/practice/:id/cancel', async c => {
         const { user } = await auth(c);
         if (!user.roles.includes('student')) throw forbidden();
         if (!options.practice) throw new ExamError(503, 'SOLVING_UNAVAILABLE', '临时答题暂不可用。');
-        return c.json(options.practice.cancel(user.id, z.uuid().parse(c.req.param('id'))));
+        return c.json(practiceReply(options.practice.cancel(user.id, z.uuid().parse(c.req.param('id'))), c.req.header(EXAM_QUESTION_LEVEL_HEADER) === '1'));
     });
     app.post('/api/v2/assignments/:id/start', async (c) => c.json(await startAttempt(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
     app.post('/api/v2/attempts/:id/finish', async c => c.json(await endExamAttempt(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
@@ -209,7 +233,7 @@ export function createExamService(options: ExamServiceOptions) {
     app.post('/api/v2/attempts/:id/navigation', async c => c.json(await navigateAttempt(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw))));
     app.get('/api/v2/attempts/:id/events', async (c) => c.json(await events(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).parse(c.req.query('after') ?? 0))));
     app.post('/api/v2/modules/:id/enter', async (c) => c.json(await enterModule(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
-    app.get('/api/v2/slots/:id', async (c) => c.json(await slotDetail(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')))));
+    app.get('/api/v2/slots/:id', async (c) => c.json(await slotDetail(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), c.req.header(EXAM_QUESTION_LEVEL_HEADER) === '1')));
     app.get('/api/v2/slots/:id/submissions/:requestId', async c => c.json(await submissionReceipt(pool, (await auth(c)).user, z.uuid().parse(c.req.param('id')), z.uuid().parse(c.req.param('requestId')))));
     async function runImageUpload<T>(c: Parameters<typeof auth>[0], work: (user: Awaited<ReturnType<typeof auth>>['user'], id: string, requestId: string, raw: Uint8Array) => Promise<T>) {
         const { user } = await auth(c);
@@ -233,6 +257,15 @@ export function createExamService(options: ExamServiceOptions) {
         return c.json(await submit(pool, user, z.uuid().parse(c.req.param('id')), await jsonBody(c.req.raw)), 202);
     });
     app.post('/api/v2/slots/:id/images', c => runImageUpload(c, (user, id, requestId, raw) => upload(pool, storage, user, id, requestId, raw, options.extraMediaAttemptId)));
+    app.post('/api/v2/attempts/:id/batch/images', c => runImageUpload(c, (user,id,requestId,raw) =>
+        uploadFreeBatchImage(pool,storage,user,id,requestId,raw,options.extraMediaAttemptId)));
+    app.post('/api/v2/attempts/:id/batch/edit', async c=>
+        c.json(await editFreeBatch(pool,(await auth(c)).user,z.uuid().parse(c.req.param('id')),await jsonBody(c.req.raw))));
+    app.post('/api/v2/attempts/:id/batch', async c=>{
+        const {user}=await auth(c);
+        if(options.canSolve && !options.canSolve()) throw new ExamError(503,'SOLVING_UNAVAILABLE','答题服务尚未配置，请联系管理员。');
+        return c.json(await importFreeBatch(pool,user,z.uuid().parse(c.req.param('id')),await jsonBody(c.req.raw)),202);
+    });
     app.post('/api/v2/attempts/:id/materials/images', c => runImageUpload(c, (user, attemptId, requestId, raw) => uploadAttemptMaterial(pool, storage, user, attemptId, requestId, raw, options.extraMediaAttemptId)));
     app.post('/api/v2/attempts/:id/shared-materials', async (c) => {
         const { user } = await auth(c);

@@ -1,7 +1,10 @@
 .assignment-filters {
+  --filter-gap: 6px;
+  position: relative;
+  isolation: isolate;
   display: grid;
   grid-template-columns: repeat(4,minmax(0,1fr));
-  gap: 6px;
+  gap: var(--filter-gap);
   padding: 5px;
   margin: 0 0 16px;
   background: var(--field);
@@ -20,17 +23,42 @@
   white-space: nowrap;
 }
 
-.assignment-filter[aria-pressed=true] {
-  background: var(--feedback-bg,var(--secondary));
-  border-color: var(--feedback-border,var(--line));
-  color: var(--feedback-ink,var(--ink));
+.assignment-filters:has(>[aria-pressed=true])::before {
+  content: "";
+  position: absolute;
+  grid-area: 1 / 1 / 2 / 2;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  background: var(--secondary);
+  border: 1px solid var(--line);
+  border-radius: 10px;
   box-shadow: 0 1px 3px #0000000a;
+  transform: translateX(calc(var(--filter-column, 0) * (100% + var(--filter-gap))));
+}
+
+.assignment-filters:has(>:nth-child(2)[aria-pressed=true])::before {
+  --filter-column: 1;
+  background: var(--sf-warning-bg);
+  border-color: var(--sf-warning-border);
+}
+
+.assignment-filters:has(>:nth-child(3)[aria-pressed=true])::before {
+  --filter-column: 2;
+  background: var(--sf-success-bg);
+  border-color: var(--sf-success-border);
+}
+
+.assignment-filters:has(>:nth-child(4)[aria-pressed=true])::before {
+  --filter-column: 3;
+}
+
+.assignment-filter[aria-pressed=true] {
+  color: var(--feedback-ink,var(--ink));
 }
 
 .assignment-filter:first-child[aria-pressed=true] {
-  background: var(--secondary);
   color: var(--accent-ink);
-  border-color: var(--line);
 }
 
 .assignment-card .assignment-action {

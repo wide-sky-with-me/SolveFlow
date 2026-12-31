@@ -1,3 +1,4 @@
+import { FREE_BATCH_TEMPLATE_ID } from '@solveflow/contracts/managed-exam';
 // Decision: .agents/notes/implemented/architecture/2026-12-05-numeric-fill-score-control.md
 // Decision: .agents/notes/implemented/architecture/2026-11-03-exam-answer-presentation.md
 // Decision: .agents/notes/implemented/architecture/2026-11-02-managed-exam-foundation.md
@@ -14,7 +15,7 @@ import { audit, conflict, event, hash, one, rows, scope, tx, type Queryable } fr
 import { advanceCursor, openIncident } from './exam-review-state.js';
 import { currentPlan, exchangePlan, simulationDecision, simulationVersionSchema } from './exam-simulation.js';
 import { attemptAssignment } from './exam-attempts.js';
-const jobWindow = `(CASE WHEN r.initiated_by IS NULL THEN (x.ended_at IS NULL OR x.end_reason='deadline') AND (a.closes_at IS NULL OR now()<a.closes_at+make_interval(secs=>s.accepted_job_grace_seconds)) ELSE now()<r.review_deadline AND EXISTS(SELECT 1 FROM exam_app.users staff WHERE staff.id=r.initiated_by AND staff.state='active' AND (EXISTS(SELECT 1 FROM exam_app.user_roles ur JOIN exam_app.roles role ON role.id=ur.role_id WHERE ur.user_id=staff.id AND (role.code='admin' OR (role.code='manager' AND s.manager_id=staff.id) OR (role.code='support' AND EXISTS(SELECT 1 FROM exam_app.staff_assignments f WHERE f.assignment_id=a.id AND f.staff_id=staff.id AND f.revoked_at IS NULL)))))) END)`;
+const jobWindow = `(CASE WHEN r.initiated_by IS NULL THEN (x.ended_at IS NULL OR x.end_reason='deadline' OR (x.template_id='${FREE_BATCH_TEMPLATE_ID}' AND x.end_reason IN ('student','teacher'))) AND (a.closes_at IS NULL OR now()<a.closes_at+make_interval(secs=>s.accepted_job_grace_seconds)) ELSE now()<r.review_deadline AND EXISTS(SELECT 1 FROM exam_app.users staff WHERE staff.id=r.initiated_by AND staff.state='active' AND (EXISTS(SELECT 1 FROM exam_app.user_roles ur JOIN exam_app.roles role ON role.id=ur.role_id WHERE ur.user_id=staff.id AND (role.code='admin' OR (role.code='manager' AND s.manager_id=staff.id) OR (role.code='support' AND EXISTS(SELECT 1 FROM exam_app.staff_assignments f WHERE f.assignment_id=a.id AND f.staff_id=staff.id AND f.revoked_at IS NULL)))))) END)`;
 const jobSchema = z.object({ id: z.uuid(), slotId: z.uuid(), revisionId: z.uuid(), attemptId: z.uuid(), studentId: z.uuid(), exam: ExamTypeSchema, module: ExamModuleSchema, purpose: z.enum(['solve', 'verify']), sourceRunId: z.uuid().nullable(), modelService: ExamModelServiceRefSchema.nullable().optional(), simulationModule: z.boolean().default(false),
     pointPlans:PointPlansSchema.optional(), position:z.number().int().positive().optional(),
     simulationVersion: simulationVersionSchema.optional(), priorDifficulty: DifficultySchema.nullish(), noRankingChoice: z.boolean().optional(),

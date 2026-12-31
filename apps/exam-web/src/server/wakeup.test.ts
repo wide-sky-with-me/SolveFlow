@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { questionLevelHint } from './question-level.js';
 import { rewriteInstructions, assessmentFor, buildExamSolverMessage, createWakeup } from './worker.js';
 
 describe('buildExamSolverMessage', () => {
@@ -43,8 +44,17 @@ describe('buildExamSolverMessage', () => {
         const act=(actScore:number)=>({...task,exam:'act' as const,pointPlans:[{
             module:'writing',target:{actScore},rows:['Ideas12 Support12 Organization12 Language12'],rewriteTolerance:1,
         }]});
-        expect(rewriteInstructions(act(6),[])).toContain('只给一个笼统理由');
+        const six=rewriteInstructions(act(6),[]);
+        expect(six).toContain('只给一个笼统理由');
+        expect(six).toContain('Ideas 3/6，Support 3/6，Organization 3/6，Language 2/6');
+        expect(six).toContain('若题面明确要求评价多个观点');
+        expect(six).toContain('重复用相同的词');
+        expect(six).toContain('120 个英文单词');
+        expect(buildExamSolverMessage(act(6))).toEqual(buildExamSolverMessage(act(7)));
+        expect(assessmentFor(act(6))).toEqual(assessmentFor(act(7)));
+        expect(rewriteInstructions(act(4),[])).not.toContain('重复用相同的词');
         const mixed=rewriteInstructions(act(7),[]);
+        expect(mixed).not.toContain('重复用相同的词');
         expect(mixed).toContain('Ideas 4/6');
         expect(mixed).toContain('只给一个笼统理由');
         expect(mixed).toContain('清楚分段');
@@ -56,6 +66,11 @@ describe('buildExamSolverMessage', () => {
         expect(rewriteInstructions(low,[])).toContain('只点出话题');
         expect(rewriteInstructions(mid,[])).toContain('只转述一个细节');
         expect(rewriteInstructions(high,[])).toContain('只解释一种手法');
+        expect(rewriteInstructions(high,[])).toContain('转述不用引号');
+        const total={...mid,pointPlans:[{module:'writing',target:4,rows:['Reading4 Analysis4 Writing4'],rewriteTolerance:1}]};
+        expect(rewriteInstructions(total,[])).toEqual(rewriteInstructions(mid,[]));
+        expect(assessmentFor(total)).toEqual(assessmentFor(mid));
+        expect(buildExamSolverMessage(total)).toEqual(buildExamSolverMessage(mid));
         expect(buildExamSolverMessage(low)).toEqual(buildExamSolverMessage(high));
         expect(assessmentFor(mid)).toEqual(assessmentFor(low));
     });
@@ -65,6 +80,19 @@ describe('buildExamSolverMessage', () => {
         const task={purpose:'solve' as const,planAction:'original' as const,exam:'ap' as const,module};
         expect([1,2,3].map(position=>assessmentFor({...task,position}).assessment?.apTask)).toEqual(['synthesis','rhetoric','argument']);
         expect(assessmentFor({...task,module:{...module,title:'Custom'},position:1}).assessment?.apTask).toBeUndefined();
+        const plan={module:'writing',target:6,rows:Array<string>(3).fill('Thesis1 Evidence4 Depth1'),rewriteTolerance:1};
+        const prior=(points:number)=>['Thesis','Evidence','Depth'].map((label,i)=>({
+            label,max:[1,4,1][i],earned:[1,points-1,0][i],note:'review',
+        }));
+        const draft=(loss:number)=>rewriteInstructions({...task,position:3,pointPlans:[{...plan,target:loss}]},[prior(5),prior(3)]);
+        expect(draft(6)).toContain('Evidence 3/4');
+        expect(draft(6)).toContain('第二个只用一句话');
+        expect(draft(6)).toContain('200 个英文单词');
+        expect(draft(9)).not.toContain('不表态');
+        expect(draft(10)).toContain('Thesis 0/1');
+        expect(draft(10)).toContain('120 个英文单词');
+        expect(draft(4)).toContain('深入讨论限制');
+        expect(rewriteInstructions({...task,position:2,pointPlans:[plan]},[])).not.toContain('论证题');
         expect(buildExamSolverMessage(task)).not.toContain('borderline');
     });
 
@@ -82,7 +110,9 @@ describe('buildExamSolverMessage', () => {
         expect(reading).toMatch(/决定答案的词义或语法.*排除最强干扰/);
         expect(reading).not.toContain('临界就低');
         expect(reading.length).toBeLessThanOrEqual(buildExamSolverMessage({ ...sat, simulationVersion: 2 }).length);
-        expect(buildExamSolverMessage({ ...task, simulationVersion: 3, noRankingChoice: true })).not.toContain('difficulty');
+        const noRanking = buildExamSolverMessage({ ...task, simulationVersion: 3, noRankingChoice: true });
+        expect(noRanking).toContain(questionLevelHint);
+        expect(noRanking).not.toContain('定理');
     });
 
     it('keeps SAT math and ACT reading grading instructions within the previous prompt length', () => {
@@ -109,7 +139,7 @@ describe('buildExamSolverMessage', () => {
         }
     });
 
-    it('uses one subject rubric and skips unnecessary assessments without losing numeric alternatives', () => {
+    it('uses one subject rubric and reuses existing ratings without losing numeric alternatives', () => {
         const task = { purpose: 'solve' as const, planAction: 'original' as const, module: mathModule, simulationModule: true };
         const baseline = buildExamSolverMessage({ ...task, simulationVersion: 1 });
         expect(baseline).toContain('知识深度和迁移');
@@ -120,21 +150,24 @@ describe('buildExamSolverMessage', () => {
         const sat = buildExamSolverMessage({ ...task, exam: 'sat', module: rwModule });
         expect(sat).toMatch(/knowledge.*词义.*solving.*干扰/);
         expect(sat).not.toMatch(/plausibleWrongValues|运算|证明/);
-        expect(buildExamSolverMessage({ ...task, exam: 'tara', module: { ...rwModule, responseKinds: ['essay'] } })).not.toContain('difficulty');
-        for (const skip of [{ noRankingChoice: true }, { priorDifficulty: { knowledge: 3, solving: 2, confidence: 'high' as const } }]) {
-            const message = buildExamSolverMessage({ ...task, ...skip });
-            expect(message).not.toContain('difficulty');
-            expect(message).toContain('plausibleWrongValues');
-        }
+        expect(buildExamSolverMessage({ ...task, exam: 'tara', module: { ...rwModule, responseKinds: ['essay'] } })).toContain(questionLevelHint);
+        const display = buildExamSolverMessage({ ...task, noRankingChoice: true });
+        expect(display).toContain(questionLevelHint);
+        expect(display).toContain('plausibleWrongValues');
+        const reuse = buildExamSolverMessage({ ...task, priorDifficulty: { knowledge: 3, solving: 2, confidence: 'high' } });
+        expect(reuse).not.toContain('difficulty');
+        expect(reuse).toContain('plausibleWrongValues');
     });
 
-    it('requests difficulty and numeric hints for unplanned candidates only during a simulation solve', () => {
+    it('requests a level on ordinary solves, numeric distractors only during simulation and neither on verification', () => {
         const task = { planAction: 'original' as const, module: mathModule, simulationModule: true };
         const prompt = buildExamSolverMessage({ ...task, purpose: 'solve' });
         expect(prompt).toContain('difficulty');
         expect(prompt).toContain('plausibleWrongValues');
         expect(buildExamSolverMessage({ ...task, purpose: 'verify' })).not.toMatch(/difficulty|plausibleWrongValues/);
-        expect(buildExamSolverMessage({ ...task, purpose: 'solve', simulationModule: false })).not.toMatch(/difficulty|plausibleWrongValues/);
+        const ordinary = buildExamSolverMessage({ ...task, purpose: 'solve', simulationModule: false });
+        expect(ordinary).toContain(questionLevelHint);
+        expect(ordinary).not.toContain('plausibleWrongValues');
     });
 
     it('adds numeric distractor hint only for solve jobs on simulate_alternative slots in numeric-capable modules', () => {

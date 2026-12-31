@@ -72,7 +72,8 @@ async function main() {
             if (role === 'all' || role === 'api') {
                 if (config.liveCalls && (config.models || modelServices) && cache) {
                     const quota = cache;
-                    practice = new PracticeJobs(practiceSolver(async request => {if(modelServices)return modelServices.resolve(request.modelService);if(!config.models)throw new Error('MODELS_REQUIRED');return config.models;}, userId => quota.claimPractice(userId, Math.min(100, config.dailyCallsPerStudent)),modelServices?.network),Date.now,4,modelServices ? owner=>modelServices.capture(owner) : undefined);
+                    const practiceDailyLimit = Math.min(600, config.dailyCallsPerStudent);
+                    practice = new PracticeJobs(practiceSolver(async request => {if(modelServices)return modelServices.resolve(request.modelService);if(!config.models)throw new Error('MODELS_REQUIRED');return config.models;}, userId => quota.claimPractice(userId, practiceDailyLimit),modelServices?.network),Date.now,undefined,modelServices ? owner=>modelServices.capture(owner) : undefined);
                 }
                 const service = createExamService({ pool: database.pool, storage, ...(config.extraMediaAttemptId ? {extraMediaAttemptId:config.extraMediaAttemptId} : {}), origin: config.origin, insecureHttpTrial: config.insecureHttpTrial, httpTrialAliases: config.httpTrialAliases, trustedProxyCidrs: config.trustedProxyCidrs, publicDir: resolve(dirname(fileURLToPath(import.meta.url)), 'public'), canSolve: () => config.liveCalls && (!!modelServices || !!config.models?.models.solver && !!config.models?.models.verifier),...(modelServices ? {modelServices} : {}), ...practice ? { practice } : {} });
                 const port = Number(process.env.SOLVEFLOW_EXAM_PORT ?? 3190);

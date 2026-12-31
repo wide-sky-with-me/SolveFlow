@@ -22,7 +22,7 @@
 }
 
 .tracking-view-tabs > button {
-  min-height: 38px;
+  min-height: 44px;
   padding: 7px 14px;
   font-size: 13px;
 }
@@ -217,7 +217,7 @@
 }
 
 .tracking-open-btn {
-  min-height: 36px;
+  min-height: 44px;
   padding: 6px 12px;
   font-size: 13px;
   margin-left: auto;

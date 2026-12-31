@@ -1,9 +1,11 @@
+import { AnswerStatus } from './answer-status.js';
 // Decision: .agents/notes/implemented/architecture/2026-11-07-early-answer-publish.md
 // Decision: .agents/notes/implemented/architecture/2026-11-05-exam-client-recovery.md
 // Decision: .agents/notes/implemented/architecture/2026-11-05-student-manual-navigation.md
 // Decision: .agents/notes/implemented/architecture/2026-11-06-student-rerun.md
 import { newRequestId } from './request-id.js';
 import { ExamEndNotice } from './exam-clock.js';
+import { FreeBatchTools } from './free-batch.js';
 import { StudentExamStatus } from './student-header.js';
 import { StudentAnswer } from './student-answer.js';
 import { slotClass, slotState } from './slot-state.js';
@@ -79,6 +81,7 @@ function StudentAttemptBody({ id, onExit, focus }: {
     const [selected, setSelected] = useState<string | null>(null), [viewModule, setViewModule] = useState<string | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false), [draft, setDraft] = useState<Draft | null>(null), [detail, setDetail] = useState<z.infer<typeof ExamDetailSchema> | null>(null), [preview, setPreview] = useState<string | null>(null), [navOpen, setNavOpen] = useState(false), [navModule, setNavModule] = useState<string | null>(null), [navBusy, setNavBusy] = useState(false);
     const [draftError, setDraftError] = useState('');
     const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(null);
+    const [batchDraft, setBatchDraft] = useState(false);
     const [sharedOpen, setSharedOpen] = useState(false), [sharedNotice, setSharedNotice] = useState('');
     const appendMode = useRef(false);
     const savingRequest = useRef<AbortController | null>(null);
@@ -130,7 +133,12 @@ function StudentAttemptBody({ id, onExit, focus }: {
                 taskError.current = null;
             }
         }
-        if (!selected) {
+        if (attempt.freeBatch && !attempt.slots.length) {
+            setSelected(null);
+            pending.current=null;
+            return;
+        }
+        if (!selected || (attempt.freeBatch && !attempt.slots.some(s=>s.id===selected))) {
             const current = attempt.slots.find(s => s.id === attempt.viewedSlotId) ?? attempt.slots.find(s => s.id === attempt.nextSlotId) ?? attempt.slots.find(s => s.moduleId === (attempt.modules.find(m => m.state === 'available')?.id)) ?? attempt.slots.at(-1);
             if (current) {
                 setSelected(current.id);
@@ -152,6 +160,7 @@ function StudentAttemptBody({ id, onExit, focus }: {
         const wait = pending.current;
         if (wait) {
             const slot = attempt.slots.find(s => s.id === wait.slotId);
+            if (!slot && attempt.freeBatch) pending.current = null;
             if (slot && slot.revision >= wait.revision && slot.runId !== wait.runId) pending.current = null;
             if (slot && slot.runId === wait.runId && !activeStatuses.has(slot.status)) {
                 if (busy || navBusy) return;
@@ -465,20 +474,24 @@ function StudentAttemptBody({ id, onExit, focus }: {
         setDetail(null);
     }
     const hasResult = !!(slot?.presentation || slot?.draft);
-    const answerPanel = slot && <StudentAnswer key={slot.id} slot={slot} openedDetail={detail} onSync={refresh}
+    const answerPanel = slot && <StudentAnswer key={[slot.id, slot.revision, slot.runId].join(':')} slot={slot} openedDetail={detail} onSync={refresh}
         onSupplement={() => choose('supplement')} supplementDisabled={closed || awaitingSaved || busy || navBusy}/>;
     const syncNotice = syncError ? <Feedback tone="warning"><strong>考试状态暂未同步</strong><p>{syncError}</p><button type="button" className="quiet" onClick={() => void refresh()}>重试同步</button></Feedback> : null;
     return <>
-    <StudentExamStatus id={id} title={attempt.title} timing={attempt.timing} onDeadline={refresh}/>
+    <StudentExamStatus freeBatch={attempt.freeBatch} id={id} title={attempt.title} timing={attempt.timing} onDeadline={refresh}/>
     {!online && <div className="student-connection"><span className="badge amber" role="status">正在重连</span></div>}
     <ExamEndNotice id={id} studentId={attempt.studentId} timing={attempt.timing}/>
     {!closed && <VerificationAlerts attempt={attempt} emphasis disabled={busy || navBusy} onSelect={s => { void navigate({ action: 'select_slot', slotId: s.id }); }}/>}
     <ResolvedAnswers resolutions={attempt.resolutions} disabled={busy || navBusy} onSelect={notice => void viewResolution(notice)}/>
     <AnswerRevisions notices={attempt.answerRevisions} disabled={busy || navBusy} onSelect={notice => void viewAnswerRevision(notice)}/>
-    <ResolutionReminder resolutions={attempt.resolutions} ready={!busy && !navBusy && !pickingImage && !importing && !draft && !preview && !detail && !navOpen && !sharedOpen} onSelect={notice => void viewResolution(notice)}/>
-    {!draft && !navOpen && !detail && !preview && !sharedOpen && <>{syncNotice}<ErrorText error={error}/>{sharedNotice && <Feedback tone="success"><span>{sharedNotice}</span><button type="button" className="quiet" onClick={() => setSharedNotice('')}>知道了</button></Feedback>}</>}{messageRetry&&!draft&&!navOpen&&!detail&&!preview&&<button className="secondary" disabled={busy||navBusy} onClick={()=>void locateMessage(messageRetry)}>重新定位消息题目</button>}{closed && <Feedback>考试已结束</Feedback>}
-    <nav className="module-steps" aria-label="考试模块">{attempt.modules.map(m => <button key={m.id} title={m.title} className={m.id === viewModule ? 'selected' : ''} aria-pressed={m.id === viewModule} disabled={busy || navBusy} onClick={() => void navigate({ action: 'select_module', moduleId: m.id })}><span className="module-title">{m.title}</span></button>)}</nav>
-    {module && <section className="card student-question"><div className="section-head"><h2>{module.title}</h2><div className="toolbar">{!closed && <button className="quiet question-jump" onClick={() => { setSharedNotice(''); setSharedOpen(true); }} disabled={busy || navBusy}>共享材料</button>}<button className="quiet question-jump" aria-label="总览" onClick={() => { setNavModule(module.id); setNavOpen(true); }} disabled={busy || navBusy}><Icon name="grid"/>总览</button></div></div>
+    <ResolutionReminder resolutions={attempt.resolutions} ready={!busy && !navBusy && !pickingImage && !importing && !draft && !preview && !detail && !navOpen && !sharedOpen && !batchDraft} onSelect={notice => void viewResolution(notice)}/>
+    {!draft && !navOpen && !detail && !preview && !sharedOpen && <>{syncNotice}<ErrorText error={error}/>{sharedNotice && <Feedback tone="success"><span>{sharedNotice}</span><button type="button" className="quiet" onClick={() => setSharedNotice('')}>知道了</button></Feedback>}</>}{messageRetry&&!draft&&!navOpen&&!detail&&!preview&&<button className="secondary" disabled={busy||navBusy} onClick={()=>void locateMessage(messageRetry)}>重新定位消息题目</button>}{closed && !attempt.freeBatch && <Feedback>考试已结束</Feedback>}
+    {attempt.freeBatch ? <FreeBatchTools attempt={attempt} disabled={busy || navBusy || importing}
+        closed={closed} selected={selected} refresh={refresh} onDraft={setBatchDraft}
+        onSelect={slotId => void navigate({ action: 'select_slot', slotId })}
+        onShare={() => { setSharedNotice(''); setSharedOpen(true); }}/>
+    : <nav className="module-steps" aria-label="考试模块">{attempt.modules.map(m => <button key={m.id} title={m.title} className={m.id === viewModule ? 'selected' : ''} aria-pressed={m.id === viewModule} disabled={busy || navBusy} onClick={() => void navigate({ action: 'select_module', moduleId: m.id })}><span className="module-title">{m.title}</span></button>)}</nav>}
+    {module && <section className="card student-question"><div className="section-head"><h2>{module.title}</h2><div className="toolbar">{!closed && !attempt.freeBatch && <button className="quiet question-jump" onClick={() => { setSharedNotice(''); setSharedOpen(true); }} disabled={busy || navBusy}>共享材料</button>}<button className="quiet question-jump" aria-label="总览" onClick={() => { setNavModule(module.id); setNavOpen(true); }} disabled={busy || navBusy}><Icon name="grid"/>总览</button></div></div>
       {hasResult && answerPanel}
       {slot && <div className={"capture-box" + (hasResult ? " with-answer" : "")}><div className="section-head"><h2>第{slot.position}题</h2>{!active && !slot.presentation && slotState(slot).tone !== 'empty' && <span className={'badge ' + slotClass(slot)}>{slotState(slot).label}</span>}</div>
         <QuestionImages images={slot.images} onOpen={setPreview}/>
@@ -528,6 +541,6 @@ function StudentAttemptBody({ id, onExit, focus }: {
     {draft && <Dialog title={'第' + draft.slot.position + '题 · ' + (draft.kind === 'supplement' ? '补图' : '题图')} className="draft-dialog" closeDisabled={busy} onClose={clearDraft} footer={<div className="dialog-footer"><button onClick={clearDraft} disabled={busy}>{draft.submitted ? '返回题目' : '取消'}</button><button className="primary" disabled={busy || closed || !draft.files.length} onClick={() => void saveDraft()}>{busy ? (uploadProgress ? `上传第 ${uploadProgress.current}/${uploadProgress.total} 张…` : '正在保存…') : draft.submitted ? '同步并重试' : '保存并解答'}</button></div>}><div className="draft-images">{draft.files.map((item, i) => <div className="draft-image" key={item.id}><img src={item.url} alt={'待保存题图' + (i + 1)} onClick={() => setPreview(item.url)} style={{ cursor: 'pointer' }}/><button className="corner-delete" disabled={busy || draft.submitted} aria-label={'移除第' + (i + 1) + '张'} onClick={() => { URL.revokeObjectURL(item.url); setDraft({ ...draft, files: draft.files.filter(v => v.id !== item.id) }); }}>×</button></div>)}</div>{!draft.submitted && draft.files.length < (draft.kind === 'supplement' ? EXAM_MATERIAL_COUNT : EXAM_MATERIAL_COUNT + 1) && <div className="inline-actions"><button type="button" className="secondary" disabled={busy} onClick={() => choose(draft.kind, true, true)}><Icon name="camera"/>继续拍照</button><button type="button" className="quiet" disabled={busy} onClick={() => choose(draft.kind, false, true)}>追加图片</button></div>}{syncNotice}<ErrorText error={draftError}/>{closed&&<Feedback>考试已结束，无法提交题图。</Feedback>}</Dialog>}
     {sharedOpen && <SharedMaterialsDialog attempt={attempt} initialModuleId={module?.id} initialSlotId={slot?.id} onClose={() => setSharedOpen(false)} onApplied={message => { setSharedOpen(false); setSharedNotice(message); void refresh(); }}/>}
     {preview && <ImageViewer key={preview} src={preview} local={preview.startsWith('blob:')} onClose={() => setPreview(null)}/>}
-    {detail && <Dialog title={'第' + detail.slot.position + '题'} className="student-question-detail" onClose={closeDetail}>{syncNotice}{detailSyncError && <Feedback tone="warning"><strong>本题详情暂未同步</strong><p>{detailSyncError}</p><button className="quiet" onClick={() => setDetailRetry(n => n + 1)}>重试同步</button></Feedback>}<ErrorText error={error}/>{detail.slot.presentation && !detail.slot.presentation.simulated && <span className={'badge ' + (detail.slot.presentation.verified ? 'green' : '')}>{detail.slot.presentation.humanConfirmed ? '老师已确认' : detail.slot.presentation.verified ? 'AI 已核验' : '待核验'}</span>}<QuestionImages images={detail.slot.images} onOpen={setPreview}/>{detail.problem && <QuestionContent problem={detail.problem} selectedOptions={detail.slot.presentation?.selectedOptions??[]}/>}<h3>答案</h3><RichText text={detail.slot.presentation?.answer ?? '暂未出答案。'}/><details><summary>题图版本</summary>{detail.revisions.map(v => <p key={v.revision}>第{v.revision}版 · {v.reason === 'initial' ? '首次拍摄' : v.reason === 'retake' ? '重拍' : '补图'}</p>)}</details></Dialog>}
+    {detail && <Dialog title={'第' + detail.slot.position + '题'} className="student-question-detail" onClose={closeDetail}>{syncNotice}{detailSyncError && <Feedback tone="warning"><strong>本题详情暂未同步</strong><p>{detailSyncError}</p><button className="quiet" onClick={() => setDetailRetry(n => n + 1)}>重试同步</button></Feedback>}<ErrorText error={error}/>{detail.slot.presentation && !detail.slot.presentation.simulated && <AnswerStatus answer={detail.slot.presentation} level={detail.questionLevel}/>}<QuestionImages images={detail.slot.images} onOpen={setPreview}/>{detail.problem && <QuestionContent problem={detail.problem} selectedOptions={detail.slot.presentation?.selectedOptions??[]}/>}<h3>答案</h3><RichText text={detail.slot.presentation?.answer ?? '暂未出答案。'}/><details><summary>题图版本</summary>{detail.revisions.map(v => <p key={v.revision}>第{v.revision}版 · {v.reason === 'initial' ? '首次拍摄' : v.reason === 'retake' ? '重拍' : '补图'}</p>)}</details></Dialog>}
   </>;
 }

@@ -31,7 +31,7 @@ import {
     submit,
     teacherConfirm,
 } from '@solveflow/db';
-import { SolveOutcomeSchema } from '@solveflow/contracts/agent';
+import { SolveOutcomeSchema, writingRule } from '@solveflow/contracts/agent';
 import { validSatResponse } from '@solveflow/contracts/numeric-simulation';
 import type { ExamUser } from '@solveflow/contracts/managed-exam';
 import { WebStoredModelsSchema } from '@solveflow/contracts/local';
@@ -332,8 +332,9 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
         expect(applied[0]?.presentation?.answer).toBe('8');
         expect(after.slots.filter(s => s.planAction === 'simulate_alternative')).toHaveLength(1);
         for (const slot of candidates) {
-            const detail = await slotDetail(pool(), student, slot.id);
+            const detail = await slotDetail(pool(), student, slot.id, true);
             expect(JSON.stringify(detail)).not.toMatch(/difficulty|plausibleWrongValues|planAction|initialPlanAction|simulationDecision/);
+            if (detail.slot.presentation?.simulated) expect(detail.questionLevel).toBeUndefined();
         }
     });
 
@@ -345,6 +346,7 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
         if (!first || !spare || !last) throw new Error('MISSING_SPARE_SLOTS');
         const initial = await submitAndClaim(student, first.id);
         await finishJob(pool(), initial, numericOutcome('2', { difficulty: { knowledge: 1, solving: 1, confidence: 'high' } }), null);
+        expect((await slotDetail(pool(), student, first.id, true)).questionLevel).toBe('easy');
         const unrated = await submitAndClaim(student, spare.id);
         const safe = numericOutcome('7', { plausibleWrongValues: ['8'] });
         if (safe.status !== 'completed') throw new Error('INVALID_SPARE_ANSWER');
@@ -506,6 +508,14 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
         expect(finalC.presentation?.simulated).toBe(false);
         expect(finalC.presentation?.notAppliedReason).toBe('本题允许多个合法数值且缺少可靠界外错值，不自动替换。');
     });
+    async function openTrackedStudent(page: Page, student: ExamUser) {
+        await page.getByRole('navigation',{name:'管理导航'}).getByRole('button',{name:'实时跟踪',exact:true}).click();
+        // Shared fixtures can place this assignment beyond the first page of results.
+        const search = page.getByRole('searchbox',{name:'搜索学生或考试',exact:true});
+        await search.fill(student.displayName);
+        await search.press('Enter');
+        await page.getByRole('article').filter({hasText:student.displayName}).getByRole('button',{name:'查看',exact:true}).click();
+    }
     async function openWritingForm(page:Page, student:ExamUser, title:string) {
         expect((await page.request.post(origin+'/api/v2/auth/login',{headers:{origin},data:{username:admin.username,password:'synthetic-password-123'}})).status()).toBe(200);
         await page.goto(origin);
@@ -586,8 +596,7 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
             expect(detail.slot.presentation?.answer).toBe('The complete response.');
             expect(JSON.stringify(detail)).not.toMatch(/satScores|actScore|教师评分|"marks"/);
             await page.goto(origin);
-            await page.getByRole('navigation',{name:'管理导航'}).getByRole('button',{name:'实时跟踪',exact:true}).click();
-            await page.getByRole('article').filter({hasText:student.displayName}).getByRole('button',{name:'查看',exact:true}).click();
+            await openTrackedStudent(page,student);
             const result=page.getByRole('region',{name:'模拟评分 作文'});
             await browserExpect(result).toContainText(act?'模拟 10':'已低于目标');
             await browserExpect(result.locator('tbody tr')).toHaveCount(targets.length===1?4:3);
@@ -668,11 +677,51 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
         expect((await snapshot(pool(),teacher,attempt.id)).pointReports?.[0]).toMatchObject({remaining:1,natural:1});
         expect(await publishedPointMarks(pool(),attempt.id,slot.id)).toHaveLength(1);
     });
-    it('keeps a rewritten essay private until graded and never projects a missing point into the score', async ()=>{
-        const student=await createUser(pool(),admin,{username:'rewrite_sat',displayName:'改写练习生',roles:['student'],
+    it.each(['ap','act','sat','tara'] as const)('rejects a mechanical wrong-answer count on a standalone %s essay',async exam=>{
+        const student=await createUser(pool(),admin,{username:'essay_count_'+exam,displayName:'作文配置',roles:['student'],
             password:'synthetic-password-123'},await hashPassword('synthetic-password-123'));
-        const title='改写验收';
-        const template=await createTemplate(pool(),admin,{code:'rewrite-sat',title,exam:'sat',modules:[
+        const title='作文配置'+exam;
+        const template=await createTemplate(pool(),admin,{code:'essay-count-'+exam,title,exam,modules:[
+            {code:'writing',sectionCode:'writing',title:'作文',questionCount:1,durationSeconds:null,subject:'english',responseKinds:['essay']},
+        ]});
+        const sitting=await createSitting(pool(),admin,{title,templateId:template.id,opensAt:new Date(Date.now()-60000).toISOString(),closesAt:null});
+        const base={sittingId:sitting.id,studentId:student.id,supportIds:[teacher.id],mode:'practice_simulation'};
+        await expect(createAssignment(pool(),admin,{...base,wrongCounts:[1]})).rejects.toThrow(/作文.*错题数/);
+        if (exam==='tara') {
+            const plan={module:'writing',rows:['A2'],target:1,rewriteTolerance:0};
+            await expect(createAssignment(pool(),admin,{...base,wrongCounts:[0],pointPlans:[plan]})).rejects.toThrow();
+        }
+        await createAssignment(pool(),admin,{...base,wrongCounts:[0]});
+    });
+    it('limits the practice total rewrite to one SAT essay and its attainable range',async ()=>{
+        const student=await createUser(pool(),admin,{username:'sat_limits',displayName:'合计边界',roles:['student'],
+            password:'synthetic-password-123'},await hashPassword('synthetic-password-123'));
+        for (const [exam,count] of [['act',1],['sat',2],['sat',1]] as const) {
+            const title='合计边界'+exam+count;
+            const template=await createTemplate(pool(),admin,{code:'total-'+exam+count,title,exam,modules:[
+                {code:'writing',sectionCode:'writing',title:'作文',questionCount:count,durationSeconds:null,subject:'english',responseKinds:['essay']},
+            ]});
+            const sitting=await createSitting(pool(),admin,{title,templateId:template.id,opensAt:new Date(Date.now()-60000).toISOString(),closesAt:null});
+            const assign=(target:number,rewriteTolerance?:number)=>createAssignment(pool(),admin,{
+                sittingId:sitting.id,studentId:student.id,supportIds:[teacher.id],mode:'practice_simulation',wrongCounts:[0],
+                pointPlans:[{module:'writing',rows:Array(count).fill(writingRule(exam)),target,rewriteTolerance}],
+            });
+            if (exam==='sat' && count===1) {
+                await expect(assign(2,10)).rejects.toThrow(/允许偏差/);
+                await expect(assign(10,0)).rejects.toThrow(/目标失分/);
+                await assign(9,9);
+            } else {
+                await expect(assign(2,0)).rejects.toThrow(/改写目标/);
+                await assign(2);
+            }
+        }
+    });
+    it.each(['bands','total'])('keeps a rewritten essay private until graded and reports the actual SAT %s', async mode=>{
+        const total=mode==='total';
+        const student=await createUser(pool(),admin,{username:'rewrite_sat_'+mode,displayName:'改写练习生'+mode,roles:['student'],
+            password:'synthetic-password-123'},await hashPassword('synthetic-password-123'));
+        const title='改写验收'+mode;
+        const template=await createTemplate(pool(),admin,{code:'rewrite-sat-'+mode,title,exam:'sat',modules:[
             {code:'writing',sectionCode:'writing',title:'作文',questionCount:1,durationSeconds:null,subject:'english',responseKinds:['essay']},
         ]});
         await createExamEvent(pool(),admin,{requestId:randomUUID(),templateId:template.id,title});
@@ -682,21 +731,39 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
             const dialog=await openWritingForm(page,student,title);
             const rewrite=dialog.getByRole('checkbox',{name:/按目标改写/});
             await browserExpect(rewrite).toBeChecked();
+            const combined=dialog.getByRole('radio',{name:'按练习合计分'});
+            const combinedScore=dialog.getByRole('spinbutton',{name:/练习合计目标分/});
+            if (total) {
+                await combined.check();
+                await combinedScore.fill('11');
+                await browserExpect(dialog.getByRole('spinbutton',{name:/分析目标分/})).toHaveCount(0);
+            } else {
+                await dialog.getByRole('spinbutton',{name:/分析目标分/}).fill('2');
+                await page.setViewportSize({width:390,height:844});
+                const tops=await dialog.getByRole('spinbutton',{name:/^(阅读|分析|写作)目标分/})
+                    .evaluateAll(fields=>fields.map(field=>field.getBoundingClientRect().top));
+                expect(tops).toHaveLength(3);
+                expect(Math.max(...tops)-Math.min(...tops)).toBeLessThan(1);
+                await page.setViewportSize({width:1280,height:720});
+            }
             await dialog.getByRole('spinbutton',{name:/允许偏差/}).fill('0');
-            await dialog.getByRole('spinbutton',{name:/分析目标分/}).fill('2');
             await dialog.getByRole('button',{name:'保存考试',exact:true}).click();
             await browserExpect(dialog).toHaveCount(0);
             await page.getByRole('article',{name:title,exact:true}).getByRole('button',{name:'人员与错题配置',exact:true}).click();
             await dialog.getByRole('button',{name:'调整',exact:true}).click();
             await browserExpect(rewrite).toBeChecked();
+            if (total) {
+                await browserExpect(combined).toBeChecked();
+                await browserExpect(combinedScore).toHaveValue('11');
+            }
             const [assignment]=await assignments(pool(),student);
             if (!assignment) throw new Error('MISSING_ASSIGNMENT');
             const attempt=await startAttempt(pool(),student,assignment.id);
             const slot=(await snapshot(pool(),student,attempt.id)).slots[0];
             if (!slot) throw new Error('MISSING_SLOT');
             const job=await submitAndClaim(student,slot.id);
-            expect(job.pointPlans?.[0]).toMatchObject({target:{satScores:[4,2,4]},rewriteTolerance:0});
-            const marks=['Reading','Analysis','Writing'].map((label,i)=>({label,max:4,earned:i===1?3:4,note:'私有评语'}));
+            expect(job.pointPlans?.[0]).toMatchObject({target:total?1:{satScores:[4,2,4]},rewriteTolerance:0});
+            const marks=['Reading','Analysis','Writing'].map((label,i)=>({label,max:4,earned:i===(total?0:1)?3:4,note:'私有评语'}));
             const outcome=SolveOutcomeSchema.parse({schemaVersion:1,status:'completed',warning:null,verified:true,
                 candidate:{schemaVersion:1,kind:'answer',problem:{text:'Write.',subject:'english',uncertainties:[],response:{type:'essay'}},
                     answer:'A focused response.',steps:[],knowledgePoints:[],citationIds:[],clarificationQuestions:[]},
@@ -717,17 +784,39 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
                 expect(JSON.stringify(fresh)).not.toContain(original.answer);
                 expect(JSON.stringify(await slotDetail(pool(),actor,slot.id))).not.toContain(original.answer);
                 if(actor===student) expect(JSON.stringify([fresh,detail])).not.toMatch(/私有评语|satScores|rewriteTolerance|pointReports/);
-                else expect(fresh.pointReports?.[0]).toMatchObject({allocated:0,gap:1,over:0,remaining:0,natural:1});
+                else expect(fresh.pointReports?.[0]).toMatchObject({allocated:0,gap:total?0:1,over:0,remaining:0,natural:1});
             }
             expect((await publishedPointMarks(pool(),job.attemptId,job.slotId))[0]?.marks).toEqual(marks);
             expect(await jobVerificationTarget(pool(),{...job,purpose:'verify',sourceRunId:job.id})).toEqual(outcome.candidate);
             await page.goto(origin);
-            await page.getByRole('navigation',{name:'管理导航'}).getByRole('button',{name:'实时跟踪',exact:true}).click();
-            await page.getByRole('article').filter({hasText:student.displayName}).getByRole('button',{name:'查看',exact:true}).click();
+            await openTrackedStudent(page,student);
             const result=page.getByRole('region',{name:'改写稿盲评 作文'});
-            await browserExpect(result).toContainText('超出目标区间');
+            await browserExpect(result).toContainText(total?'命中目标区间':'超出目标区间');
+            await browserExpect(result).toContainText(total?'练习合计目标 11 / 12':'各项单独判断');
             await browserExpect(result).toContainText('分析');
             await browserExpect(result).not.toContainText('模拟追加');
+            if (total) {
+                await page.getByRole('button',{name:/作文 · 第1题/}).click();
+                const grade=page.getByText('AI 预估评分',{exact:true});
+                await browserExpect(grade).toBeVisible({timeout:5000});
+                await teacherRun(pool(),admin,slot.id,{requestId:randomUUID(),expectedRevision:1,expectedRunId:job.id,action:'verify'});
+                const check=await claimJob(pool());
+                if (!check || check.purpose!=='verify') throw new Error('MISSING_CHECK');
+                expect(await jobVerificationTarget(pool(),check)).toEqual(outcome.candidate);
+                expect(await finishJob(pool(),check,{...outcome,verified:false,verification:null,warning:'MODEL_TIMEOUT'},null)).toBe(true);
+                expect(await publishedPointMarks(pool(),attempt.id,slot.id)).toHaveLength(0);
+                await browserExpect(result).toContainText('待评分',{timeout:6000});
+                await browserExpect(grade).toHaveCount(0,{timeout:5000});
+                await browserExpect(page.getByText('AI 核验意见',{exact:true})).toHaveCount(0);
+                await teacherRun(pool(),admin,slot.id,{requestId:randomUUID(),expectedRevision:1,expectedRunId:check.id,action:'verify'});
+                const retry=await claimJob(pool());
+                if (!retry || retry.purpose!=='verify') throw new Error('MISSING_RETRY');
+                expect(await jobVerificationTarget(pool(),retry)).toEqual(outcome.candidate);
+                expect(await finishJob(pool(),retry,outcome,null)).toBe(true);
+                await browserExpect(result).toContainText('命中目标区间',{timeout:6000});
+                await browserExpect(grade).toBeVisible({timeout:5000});
+                await browserExpect(page.getByText('AI 核验意见',{exact:true})).toBeVisible();
+            }
         } finally {await browser.close();}
     },30000);
     it('publishes and reopens a rubric through the concrete exam form and protects it on template changes', async () => {
@@ -808,8 +897,7 @@ describe.skipIf(!url)('numeric fill-in-the-blank score control (Plan B)', () => 
             const page=await browser.newPage({viewport:{width:1250,height:920}});
             expect((await page.request.post(origin+'/api/v2/auth/login',{headers:{origin},data:{username:teacher.username,password:'synthetic-password-123'}})).status()).toBe(200);
             await page.goto(origin);
-            await page.getByRole('navigation',{name:'管理导航'}).getByRole('button',{name:'实时跟踪',exact:true}).click();
-            await page.getByRole('article').filter({hasText:student.displayName}).getByRole('button',{name:'查看',exact:true}).click();
+            await openTrackedStudent(page,student);
             const report=page.getByRole('region',{name:'模拟评分 解答题'});
             await browserExpect(report).toContainText('预算已完成');
             await report.locator('summary').click();

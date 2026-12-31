@@ -122,7 +122,7 @@
   display: grid;
   grid-template-columns: 232px minmax(0,1fr);
   min-height: calc(100dvh - 72px);
-  transition: grid-template-columns .24s ease;
+  transition: grid-template-columns var(--ui-enter) var(--ui-ease);
 }
 
 .admin-shell.sidebar-collapsed {
@@ -130,20 +130,54 @@
 }
 
 .sidebar {
+  --nav-inset: 14px;
   position: sticky;
   top: 72px;
   align-self: start;
   height: calc(100dvh - 72px);
   overflow: auto;
-  padding: 22px 14px;
+  padding: 22px var(--nav-inset);
   border-right: 1px solid var(--line);
   background: var(--surface);
 }
 
-.sidebar nav,.navigation-drawer nav {
+.navigation-drawer nav {
   display: flex;
   flex-direction: column;
   gap: 7px;
+}
+
+/* Both parts of the highlight follow the first track, including when labels get taller. */
+.sidebar nav {
+  --nav-gap: 7px;
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  grid-auto-rows: 1fr;
+  gap: var(--nav-gap);
+  position: relative;
+  isolation: isolate;
+}
+
+.sidebar nav::before, .sidebar nav::after {
+  content: "";
+  position: absolute;
+  grid-area: 1 / 1 / 2 / 2;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  transform: translateY(calc(var(--nav-row) * (100% + var(--nav-gap))));
+}
+
+.sidebar nav::before {
+  background: var(--secondary);
+  border-radius: 11px;
+}
+
+.sidebar nav::after {
+  left: calc(-1 * var(--nav-inset));
+  width: 3px;
+  background: var(--blue);
+  clip-path: inset(13px 0 round 0 3px 3px 0);
 }
 
 .sidebar nav button,.navigation-drawer nav button {
@@ -159,26 +193,18 @@
   white-space: nowrap;
 }
 
-.sidebar nav button:hover,.navigation-drawer nav button:hover {
+.sidebar nav button:not(.selected):hover,.navigation-drawer nav button:hover {
   background: var(--field);
   color: var(--ink);
 }
 
 .sidebar nav button.selected,.navigation-drawer nav button.selected {
-  background: var(--secondary);
   color: var(--accent-ink);
-  font-weight: 650;
+  font-weight: 600;
 }
 
-.sidebar nav button.selected:before {
-  content: '';
-  position: absolute;
-  left: -14px;
-  top: 13px;
-  bottom: 13px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--blue);
+.navigation-drawer nav button.selected {
+  background: var(--secondary);
 }
 
 .sidebar nav .icon {
@@ -193,7 +219,7 @@
 }
 
 .sidebar-collapsed .sidebar {
-  padding: 22px 10px;
+  --nav-inset: 10px;
 }
 
 .sidebar-collapsed .sidebar button {
@@ -203,10 +229,6 @@
 
 .sidebar-collapsed .sidebar .nav-label {
   display: none;
-}
-
-.sidebar-collapsed .sidebar button.selected:before {
-  left: -10px;
 }
 
 .admin-content {
@@ -327,27 +349,27 @@ dialog.navigation-drawer {
   border-radius: 16px;
   background: var(--surface);
   box-shadow: var(--shadow);
-  animation: console-enter .4s both;
+  animation: console-enter var(--ui-enter) var(--ui-ease) backwards;
 }
 
 .console-metric:nth-child(2) {
-  animation-delay: .03s;
+  animation-delay: 20ms;
 }
 
 .console-metric:nth-child(3) {
-  animation-delay: .06s;
+  animation-delay: 40ms;
 }
 
 .console-metric:nth-child(4) {
-  animation-delay: .09s;
+  animation-delay: 60ms;
 }
 
 .console-metric:nth-child(5) {
-  animation-delay: .12s;
+  animation-delay: 80ms;
 }
 
 .console-metric:nth-child(6) {
-  animation-delay: .15s;
+  animation-delay: 100ms;
 }
 
 .console-metric>div {
@@ -426,7 +448,7 @@ dialog.navigation-drawer {
   margin: 0;
   min-width: 0;
   border-radius: 16px;
-  animation: console-enter .45s both;
+  animation: console-enter var(--ui-enter) var(--ui-ease) backwards;
 }
 
 .dashboard .panel>.section-head {
@@ -455,7 +477,7 @@ dialog.navigation-drawer {
 }
 
 .chart-mode button {
-  min-height: 36px;
+  min-height: 44px;
   padding: 6px 9px;
   border-radius: 7px;
   font-size: 12px;
@@ -532,14 +554,14 @@ dialog.navigation-drawer {
 
 .trend-line {
   stroke-dasharray: 1;
-  animation: line-reveal .8s ease both;
+  animation: line-reveal 380ms ease-out both;
 }
 
 .chart-bar {
   transform-box: fill-box;
   transform-origin: center bottom;
-  animation: bar-reveal .6s ease both;
-  transition: y .5s ease,height .5s ease;
+  animation: bar-reveal 300ms ease-out both;
+  transition: y var(--ui-enter) ease-out,height var(--ui-enter) ease-out;
 }
 
 .chart-crosshair {
@@ -605,11 +627,11 @@ dialog.navigation-drawer {
 .donut-segments {
   transform-box: fill-box;
   transform-origin: center;
-  animation: donut-reveal .65s ease both;
+  animation: donut-reveal 360ms ease-out both;
 }
 
 .donut-segment {
-  transition: stroke-dasharray .65s ease,stroke-dashoffset .65s ease;
+  transition: stroke-dasharray var(--ui-enter) ease-out,stroke-dashoffset var(--ui-enter) ease-out;
 }
 
 .chart-legend {
@@ -683,8 +705,8 @@ dialog.navigation-drawer {
   background: linear-gradient(90deg,#e87570,#e8a586);
   border-radius: 5px;
   transform-origin: left;
-  animation: bar-width .7s ease both;
-  transition: width .6s ease;
+  animation: bar-width 320ms ease-out both;
+  transition: width var(--ui-enter) ease-out;
 }
 
 .reason-bars button:hover>span {
@@ -735,9 +757,9 @@ dialog.navigation-drawer {
   height: 100%;
   border-radius: 7px;
   background: linear-gradient(90deg,#4d8df7,#6eb7df);
-  transition: width .65s ease;
+  transition: width var(--ui-enter) ease-out;
   transform-origin: left;
-  animation: bar-width .7s ease both;
+  animation: bar-width 320ms ease-out both;
 }
 
 .module-attention {
@@ -805,7 +827,7 @@ dialog.navigation-drawer {
 @keyframes console-enter {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -1131,8 +1153,8 @@ dialog.navigation-drawer {
   fill: none;
   stroke-width: 12;
   stroke-linecap: round;
-  transition: stroke-dasharray .8s ease;
-  animation: orbit-reveal .9s ease both;
+  transition: stroke-dasharray var(--ui-enter) ease-out;
+  animation: orbit-reveal 380ms ease-out both;
 }
 
 .orbit-label {
@@ -1149,7 +1171,7 @@ dialog.navigation-drawer {
 .orbit-number {
   font-size: 68px;
   line-height: 1;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -3px;
   color: var(--ink);
 }

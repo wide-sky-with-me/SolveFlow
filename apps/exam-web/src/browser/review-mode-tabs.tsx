@@ -1,10 +1,12 @@
+import { ManagementTabs } from './management-tabs.js';
+
 export type ReviewMode = 'ai' | 'manual' | 'message';
 
-const modes: { value: ReviewMode; label: string }[] = [
+const modes = [
     { value: 'ai', label: 'AI 答题' },
     { value: 'manual', label: '手动作答' },
     { value: 'message', label: '发消息' },
-];
+] as const;
 
 export function ReviewModeTabs({ id, value, disabled, onChange }: {
     id: string;
@@ -12,20 +14,6 @@ export function ReviewModeTabs({ id, value, disabled, onChange }: {
     disabled: boolean;
     onChange: (value: ReviewMode) => void;
 }) {
-    return <div className="management-tabs review-mode-tabs" role="tablist" aria-label="题目处理" onKeyDown={event => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-        const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-        const current = tabs.findIndex(tab => tab === event.target);
-        if (current < 0) return;
-        event.preventDefault();
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
-            : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-        tabs[next]?.focus();
-    }}>
-      {modes.map(mode => <button type="button" key={mode.value} role="tab" id={id + '-' + mode.value}
-        aria-controls={id + '-' + mode.value + '-panel'} aria-selected={value === mode.value}
-        tabIndex={value === mode.value ? 0 : -1} disabled={disabled} onClick={() => onChange(mode.value)}>
-        {mode.label}
-      </button>)}
-    </div>;
+    return <ManagementTabs label="题目处理" className="review-mode-tabs" tabs={modes}
+        id={id} value={value} disabled={disabled} onChange={onChange}/>;
 }

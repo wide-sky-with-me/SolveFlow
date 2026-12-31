@@ -13,6 +13,9 @@ import { PublicationPanel } from './dashboard-publications.js';
 import { usePageResource } from './paging.js';
 
 type Progress = z.infer<typeof ExamProgressSchema>;
+function moduleLabel(module: z.infer<typeof ExamDashboardSchema>['modules'][number]) {
+    return module.freeBatch ? '自由批次' : EXAM_LABELS[module.exam] + ' · ' + module.title;
+}
 const number = (value: number) => value.toLocaleString('zh-CN');
 
 export function StudentProgressTable({ progress, onWatch, limit }: { progress: Progress[]; onWatch: (id: string) => void; limit?: number }) {
@@ -56,16 +59,16 @@ export function Dashboard({ onWatch, onIssues, onViewAll }: {
         <div className="section-head"><h2>模块进度</h2></div>
         <div className="module-bars">
             {!data.modules.length && <p className="empty">暂无已开始的模块</p>}
-            {data.modules.map(module => <div key={JSON.stringify([module.exam, module.title, module.sectionCode])}>
+            {data.modules.map(module => <div key={JSON.stringify([module.exam, module.title, module.sectionCode, module.freeBatch])}>
                 <div>
-                    <span title={EXAM_LABELS[module.exam] + ' · ' + module.title}>
-                        {EXAM_LABELS[module.exam]} · {module.title}
+                    <span title={moduleLabel(module)}>
+                        {moduleLabel(module)}
                     </span>
                     <strong>{module.answered} / {module.total}</strong>
                 </div>
                 <div className="module-track" role="progressbar" aria-valuenow={module.answered}
                     aria-valuemin={0} aria-valuemax={module.total || 1}
-                    aria-label={EXAM_LABELS[module.exam] + ' · ' + module.title + '答题进度'}>
+                    aria-label={moduleLabel(module) + '答题进度'}>
                     <i style={{ width: (module.total ? Math.min(100, module.answered / module.total * 100) : 0) + '%' }}/>
                 </div>
                 {module.attention > 0 && <button className="module-attention feedback-tone-error" onClick={() => showIssues()}>

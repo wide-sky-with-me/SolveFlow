@@ -79,6 +79,32 @@ describe('exam UI consistency and restrained motion',()=>{
         await page.screenshot({path:join(screens,`modules-${engine}-320.png`),animations:'disabled'});
       }finally{await browser.close();}
     },20000);
+    it(`keeps hover feedback and cancels a press released off the button in ${engine}`,async()=>{
+      const browser=await launch(),page=await browser.newPage({viewport:{width:390,height:844}});
+      try {
+        await page.emulateMedia({reducedMotion:'no-preference'});
+        await prepare(page);
+        const next=page.getByRole('button',{name:'下一题',exact:true});
+        const style=()=>next.evaluate(el=>{
+          const css=getComputedStyle(el);
+          return {properties:css.transitionProperty,transform:css.transform};
+        });
+        await next.hover();
+        expect((await style()).properties).toContain('background-color');
+        await page.mouse.down();
+        await browserExpect.poll(async()=>(await style()).transform).not.toBe('none');
+        await page.mouse.move(1,1);
+        await page.mouse.up();
+        await browserExpect.poll(async()=>(await style()).transform).toBe('none');
+        await browserExpect(page.getByText('第1题答案',{exact:true})).toBeVisible();
+        await page.emulateMedia({reducedMotion:'reduce'});
+        await next.hover();
+        await page.mouse.down();
+        expect((await style()).transform).toBe('none');
+        await page.mouse.up();
+        await browserExpect(page.getByText('第2题答案',{exact:true})).toBeVisible();
+      } finally { await browser.close(); }
+    });
     it(`animates dialogs once, retains focus and respects reduced motion in ${engine}`,async()=>{
       const browser=await launch(),page=await browser.newPage({viewport:{width:390,height:844}});
       try{await page.emulateMedia({reducedMotion:'no-preference'});await prepare(page);await browserExpect.poll(()=>page.evaluate(()=>Number(document.documentElement.dataset.answerStarts??0))).toBe(1);await page.getByRole('button',{name:'同步状态',exact:true}).click();await settle(page);expect(await page.evaluate(()=>Number(document.documentElement.dataset.answerStarts))).toBe(1);await page.getByRole('button',{name:'下一题',exact:true}).click();await browserExpect.poll(()=>page.evaluate(()=>Number(document.documentElement.dataset.answerStarts??0))).toBe(2);const open=page.getByRole('button',{name:'打开表单',exact:true});await open.click();const dialog=page.getByRole('dialog',{name:'编辑考试',exact:true});await dialog.waitFor();

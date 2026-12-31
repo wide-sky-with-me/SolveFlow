@@ -1,3 +1,4 @@
+import { EXAM_QUESTION_LEVEL_HEADER } from '@solveflow/contracts/managed-exam';
 import { newRequestId } from './request-id.js';
 // Decision: .agents/notes/implemented/architecture/2026-11-03-browser-intent-lifecycle.md
 import { z } from 'zod';
@@ -11,7 +12,10 @@ export async function api<T>(path: string, schema: z.ZodType<T>, init: RequestIn
     if (owner?.aborted) abort();
     const timer = setTimeout(() => controller.abort(new DOMException('请求超时，请重试。', 'TimeoutError')), Math.min(50000, Math.max(1, timeoutMs)));
     try {
-        const response = await fetch('/api/v2' + path, { ...init, credentials: 'same-origin', signal: controller.signal });
+        const headers = new Headers(init.headers);
+        // Older clients strictly validate these responses and cannot read questionLevel.
+        if (path.startsWith('/slots/') || path.startsWith('/practice')) headers.set(EXAM_QUESTION_LEVEL_HEADER, '1');
+        const response = await fetch('/api/v2' + path, { ...init, headers, credentials: 'same-origin', signal: controller.signal });
         const value: unknown = await response.json();
         if (!response.ok) {
             if (response.status === 401 && path !== '/auth/login' && path !== '/session')

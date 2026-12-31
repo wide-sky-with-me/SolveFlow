@@ -22,7 +22,7 @@ export function slotClass(slot: ExamSlot) {
 
 export const overviewLabels = { unanswered: '未答', answering: '正在回答', checking: '校验', passed: '通过', error: '出错' } as const;
 type OverviewState = { state: keyof typeof overviewLabels; label: string; detail: string };
-function overview(state: OverviewState['state'], detail: string = overviewLabels[state]): OverviewState {
+export function overview(state: OverviewState['state'], detail: string = overviewLabels[state]): OverviewState {
     return { state, label: overviewLabels[state], detail };
 }
 export const overviewLegend = [overview('unanswered'), overview('answering'), overview('checking'), overview('passed'), overview('error')];

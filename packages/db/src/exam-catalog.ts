@@ -1,3 +1,4 @@
+import { FREE_BATCH_TEMPLATE_ID } from '@solveflow/contracts/managed-exam';
 // Decision: .agents/notes/implemented/architecture/2026-11-07-archived-exam-visibility.md
 // Decision: .agents/notes/implemented/architecture/2026-11-03-exam-console-dashboard.md
 import { availableAssignment, assignmentJson, progressJson, userScope } from './exam-list-sql.js';
@@ -7,19 +8,34 @@ import { z } from 'zod';
 import { pointKind, maxPoints, maxLoss, writingRule, type ExamTemplate, type PointPlan, ExamProgressSchema, ExamAssignmentCreateSchema, ExamAssignmentSchema, ExamSittingCreateSchema, ExamSittingSchema, ExamTemplateCreateSchema, ExamTemplateSchema, ExamUserCreateSchema, ExamUserSchema, ExamUserUpdateSchema, type ExamUser } from '@solveflow/contracts/managed-exam';
 import { audit, conflict, forbidden, hash, isAdmin, lockActor, one, requireManager, rows, tx, userById, userJson, type Queryable } from './exam-store.js';
 export const templateJson = `jsonb_build_object('id',t.id,'code',t.code,'title',t.title,'exam',t.exam_type,'version',t.version,'reference',t.rules->'reference','modules',(SELECT jsonb_agg((m.rules || jsonb_build_object('code',m.code,'title',m.title,'sectionCode',m.section_code,'questionCount',m.question_count,'durationSeconds',m.duration_seconds)) ORDER BY m.position) FROM exam_app.template_modules m WHERE m.template_id=t.id))`;
-export async function templates(pool: pg.Pool) { return rows(pool, ExamTemplateSchema, `SELECT ${templateJson} AS value FROM exam_app.exam_templates t WHERE state='published' ORDER BY t.title,t.version DESC LIMIT 100`); }
+export async function templates(pool: pg.Pool) { return rows(pool, ExamTemplateSchema, `SELECT ${templateJson} AS value FROM exam_app.exam_templates t WHERE state='published' AND id<>'${FREE_BATCH_TEMPLATE_ID}' ORDER BY t.title,t.version DESC LIMIT 100`); }
+async function insertTemplate(c: pg.PoolClient, actor: ExamUser, input: z.infer<typeof ExamTemplateCreateSchema>, id:string) {
+    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['template:' + input.code]);
+    if (id === FREE_BATCH_TEMPLATE_ID && (await c.query('SELECT 1 FROM exam_app.exam_templates WHERE id=$1',[id])).rowCount) return;
+    const version = await one(c, z.number(), 'SELECT coalesce(max(version),0)+1 AS value FROM exam_app.exam_templates WHERE code=$1', [input.code]);
+
+    await c.query(`INSERT INTO exam_app.exam_templates(id,code,version,exam_type,title,rules,config_sha256,state,created_by) VALUES($1,$2,$3,$4,$5,$8,$6,'published',$7)`, [id, input.code, version, input.exam, input.title, hash(JSON.stringify(input)), actor.id, JSON.stringify({ reference: input.reference })]);
+    for (const [i, m] of input.modules.entries())
+        await c.query(`INSERT INTO exam_app.template_modules(id,template_id,position,code,section_code,title,question_count,duration_seconds,response_kinds,rules) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [randomUUID(), id, i + 1, m.code, m.sectionCode, m.title, m.questionCount, m.durationSeconds, JSON.stringify(m.responseKinds), JSON.stringify(m)]);
+    await audit(c, actor.id, 'template.publish', id, 'template');
+}
+
+// Internal template only. The first real slot is allocated by the first confirmed import.
+export async function ensureFreeBatchTemplate(c:pg.PoolClient,actor:ExamUser) {
+    const input=ExamTemplateCreateSchema.parse({
+        code:'free-batch',title:'自由批次',exam:'general',
+        modules:[{code:'batch',sectionCode:'batch',title:'全部题目',questionCount:1,durationSeconds:null}],
+    });
+    await insertTemplate(c,actor,input,FREE_BATCH_TEMPLATE_ID);
+}
+
 export async function createTemplate(pool: pg.Pool, actor: ExamUser, raw: unknown) {
     requireManager(actor);
     const input = ExamTemplateCreateSchema.parse(raw);
     return tx(pool, async (c) => {
         await lockActor(c, actor);
-        await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['template:' + input.code]);
-        const version = await one(c, z.number(), 'SELECT coalesce(max(version),0)+1 AS value FROM exam_app.exam_templates WHERE code=$1', [input.code]);
         const id = randomUUID();
-        await c.query(`INSERT INTO exam_app.exam_templates(id,code,version,exam_type,title,rules,config_sha256,state,created_by) VALUES($1,$2,$3,$4,$5,$8,$6,'published',$7)`, [id, input.code, version, input.exam, input.title, hash(JSON.stringify(input)), actor.id, JSON.stringify({ reference: input.reference })]);
-        for (const [i, m] of input.modules.entries())
-            await c.query(`INSERT INTO exam_app.template_modules(id,template_id,position,code,section_code,title,question_count,duration_seconds,response_kinds,rules) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [randomUUID(), id, i + 1, m.code, m.sectionCode, m.title, m.questionCount, m.durationSeconds, JSON.stringify(m.responseKinds), JSON.stringify(m)]);
-        await audit(c, actor.id, 'template.publish', id, 'template');
+        await insertTemplate(c, actor, input, id);
         return { id };
     });
 }
@@ -55,6 +71,7 @@ export async function updateUser(pool: pg.Pool, actor: ExamUser, id: string, raw
 /** Internal transaction helper; callers must requireManager and lockActor first. */
 export async function insertSitting(c: pg.PoolClient, actor: ExamUser, raw: unknown, eventId: string | null = null) {
     const input = ExamSittingCreateSchema.parse(raw), id = randomUUID();
+    if (input.templateId===FREE_BATCH_TEMPLATE_ID && input.closesAt!==null) throw conflict('自由批次须由人工提交。');
     const inserted = eventId===null
         ? await c.query(`INSERT INTO exam_app.exam_sittings(id,template_id,title,opens_at,closes_at,state,manager_id) SELECT $1,id,$3,$4,$5,'published',$6 FROM exam_app.exam_templates WHERE id=$2 AND state='published'`,[id,input.templateId,input.title,input.opensAt,input.closesAt,actor.id])
         : await c.query(`INSERT INTO exam_app.exam_sittings(id,template_id,title,opens_at,closes_at,state,manager_id,event_id) SELECT $1,t.id,$3,$4,$5,'published',e.manager_id,e.id FROM exam_app.exam_templates t JOIN exam_app.exam_events e ON e.id=$7::uuid AND e.template_id=t.id AND e.archived_at IS NULL AND ($8::boolean OR e.manager_id=$6) WHERE t.id=$2 AND t.state='published'`, [id,input.templateId,input.title,input.opensAt,input.closesAt,actor.id,eventId,isAdmin(actor)]);
@@ -69,6 +86,10 @@ export async function sittings(pool: pg.Pool, actor: ExamUser) { requireManager(
 export function checkPointPlans(template: ExamTemplate, settings: {
     mode:string; wrongCounts:number[]; pointPlans?:PointPlan[] | undefined;
 }) {
+    if (template.id===FREE_BATCH_TEMPLATE_ID && (settings.mode!=='original' || settings.wrongCounts.some(Boolean) || settings.pointPlans?.length))
+        throw conflict('自由批次只支持正常答题。');
+    if (template.modules.some((mod,i)=>settings.wrongCounts[i] && mod.responseKinds.every(kind=>kind==='essay')))
+        throw conflict('纯作文模块不能设置模拟错题数，请将该项设为 0。');
     for (const plan of settings.pointPlans ?? []) {
         const i=template.modules.findIndex(m=>m.code===plan.module);
         const mod=template.modules[i];
@@ -76,9 +97,15 @@ export function checkPointPlans(template: ExamTemplate, settings: {
             throw conflict('分值模拟仅用于独立的主观题模块，不能同时设置错题数。');
         const kind=pointKind(template.exam,mod);
         const max=maxPoints(plan.rows);
-        if (plan.rewriteTolerance!==undefined && ((template.exam!=='ap' && typeof plan.target==='number') ||
-            plan.rewriteTolerance>(kind==='sat'?3:kind==='act'?10:max)))
-            throw conflict('请按考试设置改写目标及允许偏差，ACT 和 SAT 须使用单篇写作目标。');
+        if (plan.rewriteTolerance!==undefined) {
+            const satTotal=kind==='sat' && mod.questionCount===1 && typeof plan.target==='number';
+            const invalidNumeric=typeof plan.target==='number' && template.exam!=='ap' && !satTotal;
+            let limit=max;
+            if (kind==='act') limit=10;
+            if (kind==='sat') limit=satTotal?9:3;
+            if (invalidNumeric || plan.rewriteTolerance>limit)
+                throw conflict('请按考试设置改写目标及允许偏差，ACT 和 SAT 仅支持单篇作文改写。');
+        }
         if (!kind || kind==='tara' || plan.rows.length!==mod.questionCount ||
             (kind!=='ap-frq' && plan.rows.some(row=>row!==writingRule(template.exam))) ||
             max>300 || (typeof plan.target==='number' ? plan.target>maxLoss(template.exam,plan.rows)

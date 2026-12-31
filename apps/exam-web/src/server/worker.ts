@@ -10,16 +10,14 @@ import { writingRule, type Assessment, type AnswerCandidate, SolverInputSchema, 
 import { WebStoredModelsSchema } from '@solveflow/contracts/local';
 import { admitCall, claimJob, finishJob, heartbeatJob, jobImages, jobVerificationTarget, publishedPointMarks, publishDraft, recoverJobs, setJobPhase, settleCall, type ExamJob } from '@solveflow/db';
 import type { ExamStorage } from './storage.js';
+import { questionLevelHint } from './question-level.js';
 import { prepareActViews, solverImage } from './images.js';
 export type ExamSolver = (job: ExamJob, signal: AbortSignal, onEvent: (event: PublicAgentEvent) => void, keepDraft?: (draft:AnswerCandidate)=>void) => Promise<SolveOutcome>;
 type SolverTask = Pick<ExamJob, 'purpose' | 'planAction' | 'module'> &
     Partial<Pick<ExamJob, 'exam' | 'simulationModule' | 'simulationVersion' | 'priorDifficulty' | 'noRankingChoice' | 'pointPlans' | 'position'>>;
 
 function needsAssessment(job: SolverTask) {
-    if (job.purpose !== 'solve' || !job.simulationModule) return false;
-    if (job.simulationVersion === 1) return true;
-    return !job.priorDifficulty && !job.noRankingChoice &&
-        job.module.responseKinds.some(k => k === 'single-choice' || k === 'numeric');
+    return job.purpose === 'solve' && (!job.priorDifficulty || job.simulationVersion === 1);
 }
 
 function solvingRubric({ exam, module: m }: SolverTask) {
@@ -46,6 +44,8 @@ function knowledgeRubric({ exam, module: m }: SolverTask) {
 
 function assessmentHint(job: SolverTask) {
     if (!needsAssessment(job)) return '';
+    if (!job.simulationModule || (job.simulationVersion !== 1 && (job.noRankingChoice ||
+        !job.module.responseKinds.some(k => k === 'single-choice' || k === 'numeric')))) return questionLevelHint;
     if (job.simulationVersion === 1)
         return ' 在正确解答之外，以本考试普通考生为参照，给出顶层 difficulty。knowledge 衡量知识深度和迁移，solving 衡量推理、运算、干扰与证据整合。分别取整数 1（直接）、2（常规）、3（组合）、4（复杂）、5（非常规综合）。confidence 表示评估把握，图像模糊不提高难度，把握不足填 low。';
     const satReading = job.exam === 'sat' && job.module.subject === 'english';
@@ -90,14 +90,18 @@ function rewritePlan(job:SolverTask) {
 function actDraft(goal:Record<string,number>) {
     const level='按单名阅卷员 1–6 档。';
     if (goal.Support!==undefined && goal.Support<=6) {
-        // ACT reports doubled bands. A 7 needs stronger ideas and structure than support and language.
-        const ideas=goal.Ideas===8 ? '明确表态，并用一句话解释与一个给定观点的异同。' :
+        // ACT reports doubled bands. A 6 keeps support at band 3 and simplifies language.
+        const sixPointPlan=goal.Language===4 && goal.Support===6;
+        const ideas=sixPointPlan ? '简短表态，提到一个给定观点，只说同意或不同意。若题面明确要求评价多个观点，则每个观点都用短句说是否同意及简单理由。' :
+            goal.Ideas===8 ? '明确表态，并用一句话解释与一个给定观点的异同。' :
             '简短表态，提到一个给定观点，只说同意或不同意，不分析其假设。';
         const organization=goal.Organization===8 ? '按立场、理由、结论清楚分段，有简单过渡。' :
             '基本开头和收尾，中间想法并列，前后有些重复，不逐段推进。';
         const support=goal.Support===6 ? '只给一个笼统理由，例子仅一笔带过，不展开因果、反例或第二个理由。' :
             '理由以重复主张为主，缺少具体例子和展开。最低档只保留初步想法。';
-        return level+ideas+support+organization+'使用日常词和重复的短句，避免精巧过渡、总结升华和原稿的复杂推理。保持切题，写成短文。';
+        const language=sixPointPlan ? '只用最常见的词和很短的主谓句。重复用相同的词和句首，不换同义词，不用从句或复杂连接词，意思清楚，不故意写错。' :
+            '使用日常词和重复的短句，避免精巧过渡、总结升华和原稿的复杂推理。';
+        return level+ideas+support+organization+language+'保持切题，写成短文。';
     }
     return level+'Ideas 决定观点比较，Support 决定举例展开，Organization 决定结构衔接，Language 决定句式用词。6 探讨隐含前提且表达精准，5 充分发展，4 只与一个给定观点作直接比较，两个理由各配一个简短的日常例子，常规连接词，简单句为主，结尾重复立场。避免延伸到潜在假设、社会影响和多层权衡。3 简单概述，2 展开有限，1 极简。逐项匹配。';
 }
@@ -106,13 +110,13 @@ function satDraft(goal:Record<string,number>) {
     const reading=['仅提到一处表层信息。','只点出话题和大致态度，不完整概括主张、原因或建议。用一处次要信息，不引原句、数字或成组证据。',
         '准确概括主要观点，只转述一个细节，不摘引原句，不串联多处材料或解释全文脉络。','准确概括论点，选取关键细节并说明它们与中心的关系。'];
     const analysis=['只指出作者用了什么手法。','点出一种手法，笼统说它让读者更容易相信或关注，其余只描述，不解释具体机制。',
-        '只解释一种手法的直接效果，说明它为何有助于作者，不继续推演受众心理、修辞之间的配合或深层意义。','深入解释作者如何运用证据与手法影响读者并推进主张。'];
+        '只解释一种手法的直接效果，结合一处原文说明它为何有助于作者。其他手法只概述，不延伸到手法配合或深层意义。','结合多处具体文本，深入解释作者如何运用证据与手法影响读者并推进主张。'];
     const writing=['用很短的相关句子松散成文。','用简单短句和有限的常用词，想法松散并列，重复句首，转折生硬，结尾简短，不用工整的总分总。',
         '常规分段，段落形式相似，表达平实清楚，不做精巧呼应。','正式流畅，段落自然递进，开头与结尾呼应，句式多样。'];
     const {Reading,Analysis,Writing}=goal;
     if (!Reading || !Analysis || !Writing) throw new Error('INVALID_REWRITE_LABEL');
     return '阅读、分析、表达分别控制。'+reading[Reading-1]+analysis[Analysis-1]+
-        writing[Writing-1]+'仍写成文，始终分析原文，不发表个人赞反立场，不编造细节。';
+        writing[Writing-1]+'始终围绕作者怎样说服读者写成文章。转述不用引号，直接引用逐字核对。作者的观点与自己的分析要分清，不发表个人赞反立场。';
 }
 
 export function rewriteInstructions(job:SolverTask,reviews:readonly unknown[]) {
@@ -137,11 +141,21 @@ export function rewriteInstructions(job:SolverTask,reviews:readonly unknown[]) {
         approach='保留全部小问及子问标签。逐问按细则选取相应数量的得分点，优先保留满足依赖的正确推导，在完整的一步自然停止。不把未证的结论写成已证，也不故意算错。0 分小问写题目特有且正确的观察，不用空话或占位。满分小问保留全部必要计算、理由和单位。摘要不得补出省略的答案。修正时只纠正错误内容，维持各问的展开程度。';
         break;
     case 'ap-english':
+        if (spec.apTask==='argument' && !goal.Depth) {
+            const examples=[goal.Thesis?'只陈述观点，不举例。':'只概述题面所讨论的问题，不表态。','给出一个一般性理由，只概括常见情况，不写具体事例或推论。',
+                '只写一个具体的日常例子，简略点出它与主张的联系，其余只概括。',
+                '给出两个具体的日常例子。第一个解释清楚怎样支持立场。第二个只用一句话点出直接联系，不进一步解释。',
+                '用两个具体例子分别支持两个理由，每例都清楚说明如何支持立场。'];
+            approach='论证题。'+(goal.Thesis?'第一句明确立场。':'')+examples[goal.Evidence??0]+
+                '只用常见词和简单句，不扩展到反方、让步、隐含条件或更大的背景。例子若是假设要明说，不杜撰数据。';
+            words=Math.max(120,total*50);
+            break;
+        }
         approach=(goal.Thesis?'开头用一句话明确立场。':'只介绍主题。')+
             (['仅复述题意。','只用泛例概述。','给出一个具体例子并简短解释，第二点只泛谈。','保留两个具体例子。第一例说明理由，第二例只叙述经过，省去它与主张的联系。','充分解释每个论据如何支持主张。'][goal.Evidence??0])+
             (goal.Depth?'深入讨论限制和矛盾。':'用简单直接的语言，只沿一条思路。删除反面观点、限制、背景延伸、精巧修辞和升华。')+
             '综合写作按原题标明来源。';
-        words=total*70;
+        words=Math.max(120,total*70);
         break;
     case 'act': {
         const score=Math.round(total/4);

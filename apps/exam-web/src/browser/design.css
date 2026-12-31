@@ -1,6 +1,7 @@
 /* Application finishing layer. Preserve geometry while data updates in place. */
 
 :root {
+  --ui-quick: 95ms;
   --ui-fast: 140ms;
   --ui-enter: 200ms;
   --ui-ease: cubic-bezier(.2,.7,.2,1);
@@ -24,16 +25,49 @@
   margin-bottom: 20px;
 }
 
+.workspace-view > .panel:first-child {
+  margin-top: 0;
+}
+
+.workspace-view > .management-tabs + .paged-panel {
+  margin-top: 0;
+}
+
+.workspace-view > .panel:last-child {
+  margin-bottom: 0;
+}
+
+@media (pointer: coarse) {
+  .page-position input[type=number] {
+    font-size: 16px;
+  }
+}
+
 .card, .paged-panel, .issue-queue {
   box-shadow: var(--ui-card-shadow);
 }
 
 .badge {
+  gap: 4px;
   min-height: 26px;
-  padding: 4px 9px;
-  border: 1px solid transparent;
-  font-weight: 550;
-  line-height: 1.4;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-weight: 500;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+
+.badge .icon {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.5;
+}
+
+.answer-status {
+  flex: 0 0 auto;
+  max-width: 100%;
 }
 
 .badge.green {
@@ -50,6 +84,10 @@
 
 .badge.blue {
   border-color: var(--sf-info-border);
+}
+
+.badge.assignment-status {
+  border-color: var(--feedback-border, var(--line));
 }
 
 .primary, .secondary, .quiet, .icon-button:not(.sidebar-trigger) {
@@ -93,6 +131,11 @@ input[type=checkbox], input[type=radio] {
 }
 
 .management-tabs {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  position: relative;
+  isolation: isolate;
   width: fit-content;
   max-width: 100%;
   gap: 4px;
@@ -104,16 +147,49 @@ input[type=checkbox], input[type=radio] {
 }
 
 .management-tabs>button {
+  min-width: 0;
   min-height: 44px;
-  padding: 10px 18px;
+  padding: 9px 16px;
   border-radius: 11px;
   color: var(--muted);
+  font-size: 14px;
+}
+
+/* Anchor the marker to the first grid cell so it follows the tab widths. */
+.management-tabs:has(>[aria-selected=true])::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  grid-area: 1 / 1 / 2 / 2;
+  inset: 0;
+  pointer-events: none;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+  box-shadow: 0 2px 4px #1723380d;
+}
+
+.management-tabs:has(>:nth-child(2)[aria-selected=true])::before {
+  transform: translateX(calc(100% + 4px));
+}
+
+.management-tabs:has(>:nth-child(3)[aria-selected=true])::before {
+  transform: translateX(calc(200% + 8px));
 }
 
 .management-tabs>button[aria-selected=true] {
-  background: var(--surface);
   color: var(--accent-ink);
-  box-shadow: 0 1px 4px #1723380d;
+}
+
+.management-tabs>button[aria-selected=true],
+.assignment-filter[aria-pressed=true],
+.module-steps .selected,
+.slot-grid button:is(.current, [aria-pressed=true]) {
+  font-weight: 600;
+}
+
+.management-tabs>button:focus-visible, .assignment-filter:focus-visible {
+  outline-offset: -2px;
 }
 
 .module-steps {
@@ -139,7 +215,9 @@ input[type=checkbox], input[type=radio] {
 }
 
 .current-answer>.section-head, .review-current-answer>.section-head {
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
 }
 
 .answer-summary>:last-child {
@@ -215,6 +293,10 @@ dialog .dialog-foot .dialog-footer {
 }
 
 @media (hover:hover) and (pointer:fine) {
+  .management-tabs>button[aria-selected=false]:enabled:hover {
+    color: var(--ink);
+    background-color: var(--secondary);
+  }
   .quiet:hover:not(:disabled), .icon-button:hover:not(:disabled), .account-trigger:hover:not(:disabled), .student-exam-status:hover {
     background: var(--secondary);
     color: var(--accent-ink);
@@ -235,8 +317,7 @@ dialog .dialog-foot .dialog-footer {
     width: 100%;
   }
   .management-tabs>button {
-    flex: 1;
-    padding-inline: 10px;
+    padding-inline: 4px;
   }
   .module-steps:not(:has(>button:nth-child(5))) {
     display: grid;
@@ -281,28 +362,49 @@ dialog .dialog-foot .dialog-footer {
 
 @media (prefers-reduced-motion:no-preference) {
   .workspace-view {
-    animation: ui-page-enter 180ms var(--ui-ease);
+    animation: ui-page-enter var(--ui-fast) var(--ui-ease);
   }
-  .current-answer {
-    animation: ui-answer-enter 160ms ease-out;
+  .current-answer, .student-practice > .answer-card {
+    animation: ui-answer-enter var(--ui-quick) ease-out;
+  }
+  .answer-question-details > summary .icon {
+    transition: transform var(--ui-fast) var(--ui-ease);
+  }
+  .answer-question-details[open] > .answer-detail-body {
+    animation: ui-disclose var(--ui-fast) var(--ui-ease);
   }
   dialog[open] {
-    animation: ui-dialog-enter var(--ui-enter) var(--ui-ease);
+    animation: ui-dialog-enter var(--ui-quick) var(--ui-ease);
+  }
+  dialog[open]:not(.image-viewer,.navigation-drawer) > .dialog-body {
+    animation: ui-page-enter var(--ui-fast) ease-out;
+  }
+  dialog[open]:not(.image-viewer,.navigation-drawer) > .dialog-head h2 {
+    animation: ui-disclose var(--ui-enter) var(--ui-ease);
   }
   dialog[open]::backdrop {
     animation: ui-backdrop-enter var(--ui-enter) ease-out;
   }
   dialog.image-viewer[open] {
-    animation-name: ui-page-enter;
+    animation: ui-page-enter var(--ui-enter) var(--ui-ease);
   }
   dialog.navigation-drawer[open] {
-    animation-name: ui-drawer-enter;
+    animation: ui-drawer-enter var(--ui-enter) var(--ui-ease);
   }
   .account-options, .appearance-options, .select-options {
-    animation: ui-menu-enter 150ms var(--ui-ease);
+    animation: ui-menu-enter var(--ui-fast) var(--ui-ease);
   }
-  .question-notices details[open]>.alert-links {
-    animation: ui-answer-enter 160ms ease-out;
+  .select-options.above { --menu-start: 4px; }
+  .question-notices details[open]>.alert-links, .teacher-attention-items,
+  .grade-details[open]>.grade-row, .point-fields, .simulation-summary details[open]>:not(summary) {
+    animation: ui-answer-enter var(--ui-fast) ease-out;
+  }
+  .point-modes .check-label, .module-steps button {
+    transition: color var(--ui-quick) ease-out, background-color var(--ui-quick) ease-out,
+      border-color var(--ui-quick) ease-out, box-shadow var(--ui-quick) ease-out;
+  }
+  .free-import-list strong, .batch-edit-head strong {
+    animation: ui-number-enter var(--ui-fast) var(--ui-ease);
   }
 }
 
@@ -324,9 +426,14 @@ dialog .dialog-foot .dialog-footer {
   }
 }
 
-/* Preserve fixed popup coordinates and the full height of touch targets during entry. */
+@keyframes ui-disclose {
+  from { opacity: .4; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Keep the surface legible and fixed while the heading and content enter. */
 @keyframes ui-dialog-enter {
-  from { opacity: 0; }
+  from { opacity: .82; }
   to { opacity: 1; }
 }
 
@@ -342,7 +449,7 @@ dialog .dialog-foot .dialog-footer {
 @keyframes ui-menu-enter {
   from {
     opacity: 0;
-    transform: translateY(-4px);
+    transform: translateY(var(--menu-start,-4px));
   }
   to {
     opacity: 1;
@@ -353,7 +460,7 @@ dialog .dialog-foot .dialog-footer {
 @keyframes ui-drawer-enter {
   from {
     opacity: 0;
-    transform: translateX(-12px);
+    transform: translateX(-24px);
   }
   to {
     opacity: 1;
@@ -370,8 +477,8 @@ dialog .dialog-foot .dialog-footer {
 .login-appearance { z-index: 2; }
 .login-card { box-shadow: 0 12px 44px #112d5410, var(--ui-card-shadow); }
 .login-card .brand-mark { width: 42px; height: 42px; }
-.login-card h1 { margin: 26px 0 22px; font-size: 26px; letter-spacing: -.03em; }
-.login-card label { margin: 18px 0 8px; color: var(--ink); font-weight: 550; }
+.login-card h1 { margin: 26px 0 22px; font-size: 26px; }
+.login-card label { margin: 18px 0 8px; color: var(--ink); font-weight: 500; }
 .login-field { position: relative; display: flex; align-items: center; color: var(--muted); }
 .login-field > .icon { position: absolute; left: 14px; width: 18px; height: 18px; pointer-events: none; }
 .login-field:focus-within { color: var(--accent-ink); }
@@ -379,7 +486,6 @@ dialog .dialog-foot .dialog-footer {
   min-height: 50px;
   padding-left: 43px;
   color: var(--ink);
-  font-weight: 400;
 }
 .login-field input[name=password] { padding-right: 62px; }
 .login-visibility {
@@ -409,16 +515,27 @@ dialog .dialog-foot .dialog-footer {
   .login-card, .student-content:not(.active-exam) > .page-title {
     animation: ui-page-enter var(--ui-enter) var(--ui-ease);
   }
-  .login-card .brand-mark path { animation: draw-check 260ms var(--ui-ease) 80ms backwards; }
-  :is(.primary, .secondary, .quiet, .assignment-filter, .icon-button, .home-attention-total) {
-    transition: transform var(--ui-fast) var(--ui-ease), background-color var(--ui-fast) ease,
-      box-shadow var(--ui-fast) ease, border-color var(--ui-fast) ease;
+  .login-card .brand-mark path, .answer-status .badge .icon path {
+    stroke-dasharray: 24;
+    animation: draw-check var(--ui-enter) var(--ui-ease);
   }
-  :is(.primary, .secondary, .quiet, .assignment-filter, .icon-button, .home-attention-total):not(:disabled):active {
-    transform: translateY(1px);
+  .primary, .secondary, .quiet, .icon-button, .home-attention-total, .assignment-action,
+  .free-row-tools button, .batch-edit-move button, .free-batch .free-actions button, .slot-grid button {
+    transition: transform var(--ui-quick) var(--ui-ease), box-shadow var(--ui-quick) ease-out;
+    &:is(.primary, .secondary, .quiet, .icon-button, .home-attention-total) {
+      transition-property: transform, box-shadow, background-color, border-color;
+    }
+    &:enabled:active {
+      transform: scale(.98);
+      transition-duration: 60ms;
+    }
   }
-  .sidebar nav button.selected::before { animation: nav-mark 180ms var(--ui-ease); }
-  .assignment-filter[aria-pressed=true] { animation: filter-select 160ms var(--ui-ease); }
+  .sidebar nav::before, .sidebar nav::after {
+    transition: transform 180ms var(--ui-ease);
+  }
+  .sidebar nav button {
+    transition: background-color var(--ui-quick) ease-out, color var(--ui-quick) ease-out;
+  }
   .home-attention-total > .icon, .login-card .primary > .icon {
     transition: transform var(--ui-fast) var(--ui-ease);
   }
@@ -427,13 +544,8 @@ dialog .dialog-foot .dialog-footer {
   }
 }
 @keyframes draw-check {
-  from { opacity: 0; transform: translateY(2px); }
-}
-@keyframes nav-mark {
-  from { opacity: .4; transform: scaleY(.4); }
-}
-@keyframes filter-select {
-  from { opacity: .7; transform: scale(.97); }
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
 }
 
 /* Stable geometry during polling, with feedback limited to the affected control. */
@@ -468,8 +580,13 @@ dialog .dialog-foot .dialog-footer {
 @media (prefers-reduced-motion:no-preference) {
   .student-row, .paged-panel tbody tr { transition: background-color 100ms ease-out; }
   .console-metric strong > .metric-value { animation: ui-number-enter 160ms var(--ui-ease); display: inline-block; }
-  .current-answer .badge, .review-panel:not([hidden]) { animation: ui-number-enter 120ms ease-out; }
-  .review-mode-tabs button, .management-tabs button { transition: background-color 100ms ease-out, color 100ms ease-out; }
+  .current-answer .badge, .review-panel:not([hidden]) { animation: ui-number-enter var(--ui-quick) ease-out; }
+  .management-tabs::before, .assignment-filters::before {
+    transition: transform var(--ui-quick) var(--ui-ease);
+  }
+  .management-tabs button, .assignment-filter {
+    transition: background-color var(--ui-quick) ease-out, color var(--ui-quick) ease-out;
+  }
 }
 @keyframes ui-number-enter {
   from { opacity: .7; transform: translateY(2px); }

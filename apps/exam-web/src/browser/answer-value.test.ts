@@ -1,5 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { answerValue } from './answer-value.js';
+import { answerExplanation, answerValue, questionExcerpt } from './answer-value.js';
+
+describe('student answer cards', () => {
+  it('keeps the first sentence short without splitting decimals or a leading question number', () => {
+    expect(questionExcerpt('  8. What is 1.25 + 2? Show your work.')).toBe('What is 1.25 + 2?');
+    expect(questionExcerpt('如图，边长为 3.5。求面积。')).toBe('如图，边长为 3.5。');
+    expect(questionExcerpt('## A sample of 3.2 g was\nmeasured. Find its volume.')).toBe('A sample of 3.2 g was measured.');
+    expect(questionExcerpt('题'.repeat(80))).toBe('题'.repeat(64)+'…');
+    expect(questionExcerpt('  ')).toBe('');
+  });
+  it('folds explanations only when the answer itself can still be read', () => {
+    const reason = '将各底数分解为质因数后，得到所求结果。';
+    expect(answerExplanation({answer:reason, selectedOptions:['C']})).toBe(reason);
+    expect(answerExplanation({answer:reason, responseValue:'29'})).toBe(reason);
+    expect(answerExplanation({answer:'B. 4', selectedOptions:['B']})).toBeNull();
+    expect(answerExplanation({answer:'29', responseValue:'29'})).toBeNull();
+    expect(answerExplanation({answer:reason})).toBeNull();
+    expect(answerExplanation({answer:'An essay. '.repeat(100)})).toBeNull();
+  });
+});
 
 describe('compact non-choice answers', () => {
   it('prefers the published structured value and never treats an option as a fill answer', () => {

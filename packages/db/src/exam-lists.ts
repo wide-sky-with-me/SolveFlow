@@ -1,3 +1,4 @@
+import { FREE_BATCH_TEMPLATE_ID } from '@solveflow/contracts/managed-exam';
 // Decision: .agents/notes/implemented/architecture/2026-11-07-archived-exam-visibility.md
 // Decision: .agents/notes/implemented/architecture/2026-11-04-managed-list-pagination.md
 import type pg from 'pg';
@@ -20,7 +21,7 @@ const pattern = (value: string) => '%' + value.replace(/[\\%_]/g, '\\$&') + '%';
 const staff = (actor: ExamUser) => { if (actor.state !== 'active' || !actor.roles.some(r=>r==='admin'||r==='manager'||r==='support')) throw forbidden(); };
 const staffScope = `$1::boolean OR ($3::boolean AND s.manager_id=$2) OR ($4::boolean AND EXISTS(SELECT 1 FROM exam_app.staff_assignments f WHERE f.assignment_id=a.id AND f.staff_id=$2 AND f.revoked_at IS NULL))`;
 const scopeValues = (actor: ExamUser): unknown[] => [isAdmin(actor),actor.id,actor.roles.includes('manager'),actor.roles.includes('support')];
-const pending = `EXISTS(SELECT 1 FROM exam_app.verification_incidents i JOIN exam_app.exam_attempts ix ON ix.id=i.attempt_id WHERE ix.assignment_id=a.id AND i.resolved_at IS NULL AND ${ongoingAttemptSql('ix')})`;
+const pending = `EXISTS(SELECT 1 FROM exam_app.verification_incidents i JOIN exam_app.question_slots iq ON iq.id=i.slot_id JOIN exam_app.exam_attempts ix ON ix.id=i.attempt_id WHERE ix.assignment_id=a.id AND i.resolved_at IS NULL AND ${ongoingAttemptSql('ix')})`;
 const available = availableAssignment;
 const latestAttempt = `LEFT JOIN LATERAL(SELECT * FROM exam_app.exam_attempts ax WHERE ax.assignment_id=a.id ORDER BY ax.attempt_no DESC LIMIT 1) x ON true`;
 const online = `EXISTS(SELECT 1 FROM exam_app.auth_sessions z WHERE z.user_id=u.id AND u.state='active' AND z.auth_version=u.auth_version AND z.revoked_at IS NULL AND z.last_seen_at>now()-interval '45 seconds' AND z.expires_at>now())`;
@@ -68,7 +69,7 @@ export async function userPage(pool: pg.Pool, actor: ExamUser, raw: unknown) {
 
 export async function templatePage(pool: pg.Pool, actor: ExamUser, raw: unknown) {
     requireManager(actor);const input=ExamTemplatePageQuerySchema.parse(raw);
-    const query: PageQuery={from:'exam_app.exam_templates t',select:templateJson,where:`t.state='published'`,values:[],order:'t.title,t.version DESC,t.id',id:'t.id',search:['t.title','t.code']};
+    const query: PageQuery={from:'exam_app.exam_templates t',select:templateJson,where:`t.state='published' AND t.id<>'${FREE_BATCH_TEMPLATE_ID}'`,values:[],order:'t.title,t.version DESC,t.id',id:'t.id',search:['t.title','t.code']};
     if(input.exam)add(query,p=>`t.exam_type=${p}`,input.exam);
     return readPage(pool,ExamTemplatePageSchema,input,query);
 }

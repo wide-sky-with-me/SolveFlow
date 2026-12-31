@@ -1,3 +1,4 @@
+import { AnswerStatus } from './answer-status.js';
 import { verificationIssueText } from '@solveflow/contracts/agent';
 import { newRequestId } from './request-id.js';
 import { GradeDetails, WrittenResults } from './written-results.js';
@@ -95,6 +96,13 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
     const retryKey = useRef<{ key: string; id: string } | null>(null);
     // Other questions and student navigation must not reload the teacher's open question.
     const detailVersion = JSON.stringify(attempt?.slots.find(slot => slot.id === slotId) ?? null);
+    useEffect(()=>{
+        if (attempt?.freeBatch && slotId && detailVersion==='null') {
+            setSlotId(null);
+            setNavigationOpen(true);
+            setActionNotice('学生已删除此题。');
+        }
+    },[attempt?.freeBatch,slotId,detailVersion]);
     useEffect(() => { setDetail(null); setDraft(null); setMessageDraft(null); setMessageSent(false); setMode('ai'); setFailure(''); }, [slotId]);
     useEffect(() => {
         if (!slotId || detailVersion === 'null') return;
@@ -111,6 +119,10 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
     const currentModule = attempt?.modules.find(m => m.id === currentSlot?.moduleId);
     const snapshotSlot = detail && attempt?.slots.find(slot => slot.id === detail.slot.id && slot.revision === detail.slot.revision && slot.runId === detail.slot.runId && slot.reviewId === detail.slot.reviewId);
     const shownAnswer = snapshotSlot?.presentation ?? detail?.slot.presentation;
+    // 明细保留同版最近的候选答案供重试，评分和核验意见只对应当前已完成的任务。
+    const currentOutcome = snapshotSlot?.status === 'completed' && detail?.slot.status === 'completed' && !shownAnswer?.humanConfirmed
+        ? detail.outcome : null;
+    const verification = currentOutcome?.status === 'completed' ? currentOutcome.verification : null;
     const active = !!detail && activeStatuses.has(detail.slot.status);
     const reviewDirty = !!draft && (draft.answer !== draft.originalAnswer || !!draft.note);
     const messageDirty = !!messageDraft?.message;
@@ -220,7 +232,7 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
       <ErrorText error={error}/>
       {!attempt && !error && <p className="empty" role="status">正在同步学生进度…</p>}
       {attempt && <>
-        <div className="exam-session-tools monitor-session"><button type="button" className="quiet" disabled={busy} onClick={() => { setActionNotice(''); setResetConfirm(true); }}>重置登录</button><EndExamButton id={id} timing={attempt.timing} title={attempt.title} studentName={attempt.studentName} onEnded={refresh}/></div>
+        <div className="exam-session-tools monitor-session"><button type="button" className="quiet" disabled={busy} onClick={() => { setActionNotice(''); setResetConfirm(true); }}>重置登录</button><EndExamButton freeBatch={attempt.freeBatch} id={id} timing={attempt.timing} title={attempt.title} studentName={attempt.studentName} onEnded={refresh}/></div>
         {actionNotice && <p className="review-sent feedback-tone-success" role="status">{actionNotice}</p>}
         <div className="monitor-overview">
           <div className="section-head"><span>{currentSlot ? "学生位置：" + currentModule?.title + " · 第" + currentSlot.position + "题" : attempt.title}</span>{currentSlot && <button className="quiet" disabled={busy||editing} onClick={() => locateQuestion(currentSlot.id)}>定位当前题</button>}</div>
@@ -275,9 +287,11 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
         </section>}
         <div className="monitor-tools">
           <button className="secondary" disabled={busy} ref={navigationButton} aria-expanded={navigationOpen} aria-controls={navigationId} onClick={()=>setNavigationOpen(open=>!open)}><Icon name="grid"/>题目导航</button>
-          <button className="quiet" disabled={busy} onClick={()=>{setActionNotice('');setSharedOpen(true);}}>共享材料</button>
+          {(!attempt.freeBatch || (!!attempt.slots.length && !attempt.timing.endedAt)) &&
+            <button className="quiet" disabled={busy} onClick={()=>{setActionNotice('');setSharedOpen(true);}}>{attempt.freeBatch ? '批量补图' : '共享材料'}</button>}
           <button className="quiet" onClick={()=>setActivityOpen(true)}><Icon name="history"/>操作记录</button>
         </div>
+        {attempt.freeBatch && !attempt.slots.length && <p className="muted">{attempt.timing.endedAt ? '本批次没有题目' : '等待学生上传题目'}</p>}
         {navigationOpen && <><SlotStateLegend/><section id={navigationId} className="question-nav monitor-navigation" aria-label="题目导航">{attempt.modules.map(m => {
             const moduleSlots = attempt.slots.filter(s => s.moduleId === m.id && (!onlySim || simulationRelated(s)));
             if (onlySim && !moduleSlots.length) return null;
@@ -295,20 +309,20 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
       </>}
       {detail && detail.slot.id === slotId && <section className="review-detail">
         <div className="review-heading">
-          <div className="section-head"><h3>第{detail.slot.position}题</h3><span className="badge">{statusLabels[detail.slot.status]}</span>{detail.slot.planAction === 'simulate_alternative' && <span className="badge">控分题位</span>}</div>
+          <div className="section-head"><h3>第{detail.slot.position}题</h3><span className={active ? 'badge blue' : 'badge'}>{statusLabels[detail.slot.status]}</span>{detail.slot.planAction === 'simulate_alternative' && <span className="badge">控分题位</span>}</div>
           {detail.slot.revision > 0 && <ReviewModeTabs id={modeId} value={mode} disabled={busy} onChange={selectMode}/>}
         </div>
         <div className="review-layout" data-mode={mode}>
           <section className="review-question" aria-label="题目与原图">
             <QuestionImages images={detail.slot.images} onOpen={setPreview}/>
             {detail.slot.revision === 0 && detail.slot.pendingMaterials.length > 0 && <div className="pending-materials-bar"><div className="section-head"><span className="badge">已预挂 {detail.slot.pendingMaterials.length} 张共享材料</span></div><div className="pending-thumb-list">{detail.slot.pendingMaterials.map((pm, idx) => <div className="pending-thumb" key={pm.id}><img src={mediaPath(pm.id, 'thumbnail')} alt={'预挂材料' + (idx + 1)} onClick={() => setPreview(mediaPath(pm.id, 'model'))}/></div>)}</div></div>}
-            {snapshotSlot && !active && !shownAnswer?.humanConfirmed && <QuestionEvidence problem={problem ?? null} outcome={detail.outcome}/>}
+            {snapshotSlot && !active && !shownAnswer?.humanConfirmed && <QuestionEvidence problem={problem ?? null} outcome={detail.slot.status === 'needs_clarification' ? detail.outcome : currentOutcome}/>}
             {problem && <QuestionContent problem={problem} selectedOptions={mode === 'manual' && draft?.choices ? draft.options : shownAnswer?.selectedOptions ?? []}/>}
           </section>
           <section className="review-response" aria-label="答案与处理">
-            {attempt && detail.outcome?.status==='completed' && !detail.slot.presentation?.humanConfirmed && <GradeDetails exam={attempt.exam} review={detail.outcome.verification}/>}
+            {attempt && verification && <GradeDetails exam={attempt.exam} review={verification}/>}
             {attempt?.simulation && <SimulationBasis slot={detail.slot}/>}
-            {detail.slot.presentation && <div className="review-current-answer"><div className="section-head"><h3>学生当前答案</h3><span className="badge">{detail.slot.presentation.humanConfirmed ? '老师已确认' : detail.slot.presentation.simulated ? '错题模拟' : detail.slot.presentation.verified ? 'AI 已核验' : '待核验'}</span></div><AnswerSummary answer={shownAnswer ?? detail.slot.presentation} options={problem?.options}/>{detail.slot.presentation.simulated && detail.slot.originalSelectedOptions?.length && <p className="simulation-diff-line">AI 原选 {detail.slot.originalSelectedOptions.join('/')} → 学生展示 {detail.slot.presentation.selectedOptions?.join('/') ?? detail.slot.presentation.answer}</p>}{detail.slot.presentation.simulated && !detail.slot.originalSelectedOptions?.length && detail.slot.originalResponseValue && <p className="simulation-diff-line">AI 原值 {detail.slot.originalResponseValue} → 学生展示 {detail.slot.presentation.answer}</p>}{detail.slot.presentation.notAppliedReason && <p className="simulation-not-applied" role="status">控分未生效：{detail.slot.presentation.notAppliedReason}</p>}</div>}
+            {detail.slot.presentation && <div className="review-current-answer"><div className="section-head"><h3>学生当前答案</h3><AnswerStatus answer={detail.slot.presentation} level={detail.questionLevel}/></div><AnswerSummary answer={shownAnswer ?? detail.slot.presentation} options={problem?.options}/>{detail.slot.presentation.simulated && detail.slot.originalSelectedOptions?.length && <p className="simulation-diff-line">AI 原选 {detail.slot.originalSelectedOptions.join('/')} → 学生展示 {detail.slot.presentation.selectedOptions?.join('/') ?? detail.slot.presentation.answer}</p>}{detail.slot.presentation.simulated && !detail.slot.originalSelectedOptions?.length && detail.slot.originalResponseValue && <p className="simulation-diff-line">AI 原值 {detail.slot.originalResponseValue} → 学生展示 {detail.slot.presentation.answer}</p>}{detail.slot.presentation.notAppliedReason && <p className="simulation-not-applied" role="status">控分未生效：{detail.slot.presentation.notAppliedReason}</p>}</div>}
             {editing && <p className="muted review-draft-note">有未提交内容，保存或取消后可切换题目。</p>}
             <div className="review-panel" role="tabpanel" id={modeId+'-manual-panel'} aria-labelledby={modeId+'-manual'} hidden={mode !== 'manual'}>
             <ErrorText error={mode === 'manual' ? failure : ''}/>
@@ -337,7 +351,7 @@ function MonitorBody({ id, initialSlotId, onClose }: { id: string; initialSlotId
             {active && <p className="muted" role="status">{statusLabels[detail.slot.status]}…</p>}
             {reviewDirty && <button className="quiet" disabled={busy} onClick={()=>setDraft(null)}>放弃手动草稿</button>}
             {messageDirty && <button className="quiet" disabled={busy} onClick={()=>setMessageDraft(null)}>放弃消息草稿</button>}
-            {detail.outcome?.status === 'completed' && detail.outcome.verification && <details open={!!issue}><summary>AI 核验意见</summary>{detail.outcome.verification.issues.map((i, n) => <p key={n}>{verificationIssueText(i)}</p>)}<span className="badge">{detail.outcome.verification.verdict === 'pass' ? '通过' : detail.outcome.verification.verdict === 'fail' ? '未通过' : '无法确认'}</span></details>}
+            {verification && <details open={!!issue}><summary>AI 核验意见</summary>{verification.issues.map((i, n) => <p key={n}>{verificationIssueText(i)}</p>)}<span className="badge">{verification.verdict === 'pass' ? '通过' : verification.verdict === 'fail' ? '未通过' : '无法确认'}</span></details>}
             {candidate?.kind === 'answer' && <details><summary>AI 原始答案</summary><RichText text={renderWrittenAnswer(candidate)}/></details>}
             <details><summary>版本与人工处理记录</summary>{detail.humanReviews.map(r => <article className="record-row" key={r.id}><strong>{r.teacherName} · 人工确认 · 第{r.revision}版</strong><RichText text={r.answer}/><p>{r.note}</p><time>{new Date(r.createdAt).toLocaleString()}</time></article>)}{detail.revisions.map(v => <p key={v.revision}>第{v.revision}版 · {new Date(v.createdAt).toLocaleString()}</p>)}</details>
             </div>

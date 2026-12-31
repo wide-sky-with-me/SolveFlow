@@ -1,3 +1,4 @@
+import { ManagementTabs } from './management-tabs.js';
 import { useState } from 'react';
 import type { z } from 'zod';
 import { EXAM_LABELS } from '@solveflow/contracts/exam';
@@ -42,11 +43,11 @@ function TrackingCard({
     const pct = item.total > 0 ? Math.min(100, Math.round((item.answered / item.total) * 100)) : 0;
     const locationText = item.moduleTitle
         ? item.moduleTitle + (item.currentPosition ? ` · 第${item.currentPosition}题` : '')
-        : item.attemptId ? '已入场' : '尚未进入模块';
+        : item.attemptId ? '已入场' : item.freeBatch ? '尚未入场' : '尚未进入模块';
     const heading = mode === 'sitting' ? item.studentName : item.title;
     const subheading = mode === 'sitting'
         ? (item.studentUsername ? `@${item.studentUsername}` : '')
-        : [item.eventTitle && item.eventTitle !== item.title ? item.eventTitle : '', item.exam ? EXAM_LABELS[item.exam] : ''].filter(Boolean).join(' · ');
+        : [item.eventTitle && item.eventTitle !== item.title ? item.eventTitle : '', item.freeBatch ? '自由批次' : item.exam ? EXAM_LABELS[item.exam] : ''].filter(Boolean).join(' · ');
 
     return (
         <article
@@ -159,8 +160,9 @@ export function TrackingCardsBoard({
                 group = {
                     key,
                     title: item.title,
-                    eventTitle: item.eventTitle && item.eventTitle !== item.title ? item.eventTitle : '',
-                    examLabel: item.exam ? EXAM_LABELS[item.exam] : '',
+                    eventTitle: item.eventTitle && item.eventTitle !== item.title &&
+                        !item.title.startsWith(item.eventTitle + ' · ') ? item.eventTitle : '',
+                    examLabel: item.freeBatch ? '自由批次' : item.exam ? EXAM_LABELS[item.exam] : '',
                     items: [],
                     onlineCount: 0,
                     answered: 0,
@@ -230,26 +232,10 @@ export function TrackingCardsBoard({
                     <span>共 {total} 条安排</span>
                     {onlineTotal !== undefined && <span>· {onlineTotal} 位在线</span>}
                 </div>
-                <div className="management-tabs tracking-view-tabs" role="tablist" aria-label="跟踪分组方式">
-                    <button
-                        type="button"
-                        role="tab"
-                        aria-selected={mode === 'sitting'}
-                        className={mode === 'sitting' ? 'selected' : ''}
-                        onClick={() => setMode('sitting')}
-                    >
-                        按场次分组
-                    </button>
-                    <button
-                        type="button"
-                        role="tab"
-                        aria-selected={mode === 'student'}
-                        className={mode === 'student' ? 'selected' : ''}
-                        onClick={() => setMode('student')}
-                    >
-                        按学生分组
-                    </button>
-                </div>
+                <ManagementTabs label="跟踪分组方式" className="tracking-view-tabs" value={mode} onChange={setMode} tabs={[
+                    { value: 'sitting', label: '按场次分组' },
+                    { value: 'student', label: '按学生分组' },
+                ]}/>
             </div>
 
             <div className="tracking-groups">
@@ -259,8 +245,8 @@ export function TrackingCardsBoard({
                             <div className="tracking-group-head">
                                 <div className="tracking-group-title">
                                     <h3>{group.title}</h3>
-                                    {group.eventTitle && <span className="badge">{group.eventTitle}</span>}
                                     {group.examLabel && <span className="badge blue">{group.examLabel}</span>}
+                                    {group.eventTitle && <span className="tracking-sub">{group.eventTitle}</span>}
                                 </div>
                                 <div className="tracking-group-stats">
                                     <span>本页 {group.items.length} 人 · 在线 {group.onlineCount}</span>

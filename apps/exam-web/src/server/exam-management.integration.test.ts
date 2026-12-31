@@ -707,10 +707,33 @@ describe.skipIf(!url)('exam event hierarchy and standalone teacher messages', ()
                     await page.getByRole('navigation', { name: '管理导航' }).getByRole('button', { name, exact: true }).click();
                     const main = page.getByRole('main', { name, exact: true }); await main.waitFor();
                     await browserExpect(main.getByText(/正在读取|正在同步/)).toHaveCount(0);
+                    const active = page.locator('.sidebar button[aria-current=page]');
+                    await browserExpect.poll(() => active.evaluate(button => {
+                        const nav = button.closest('nav');
+                        if (!nav) return false;
+                        const marker = getComputedStyle(nav, '::before');
+                        const offset = marker.transform === 'none' ? 0 : new DOMMatrixReadOnly(marker.transform).m42;
+                        const box = button.getBoundingClientRect();
+                        return Math.abs(nav.getBoundingClientRect().top + offset - box.top) < 1
+                            && Math.abs(parseFloat(marker.height) - box.height) < 1;
+                    })).toBe(true);
+                    if (code === 'events') {
+                        await page.setViewportSize({width:390,height:844});
+                        for (const label of ['分配记录', '考试模板', '场次']) {
+                            const tab = main.getByRole('tab', { name: label, exact: true });
+                            await tab.click();
+                            await browserExpect(tab).toHaveAttribute('aria-selected', 'true');
+                            expect(await main.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+                        }
+                    }
                     for (const width of [1440, 390, 320]) for (const theme of ['light', 'dark']) {
                         await page.setViewportSize({ width, height: 900 });
                         await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.scrollTo(0, 0); }, theme);
                         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+                        if (code === 'users') {
+                            const records = main.locator('.table-wrap');
+                            expect(await records.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+                        }
                         await page.screenshot({ path: join(screens, `${code}-${engine}-${width}-${theme}.png`), animations: 'disabled' });
                     }
                 }
@@ -764,7 +787,14 @@ describe.skipIf(!url)('exam event hierarchy and standalone teacher messages', ()
                 await search.fill(openExam.child.displayName);
                 await search.press('Enter');
                 await tracking.getByRole('region', { name: '场次 · ' + openExam.before.title, exact: true }).waitFor();
-                await tracking.getByRole('tab', { name: '按学生分组', exact: true }).click();
+                const bySitting = tracking.getByRole('tab', { name: '按场次分组', exact: true });
+                const byStudent = tracking.getByRole('tab', { name: '按学生分组', exact: true });
+                await bySitting.press('ArrowRight');
+                await browserExpect(byStudent).toBeFocused();
+                await browserExpect(bySitting).toHaveAttribute('aria-selected', 'true');
+                await byStudent.press('Home');
+                await browserExpect(bySitting).toBeFocused();
+                await byStudent.click();
                 const studentGroup = tracking.getByRole('region', { name: '学生 · ' + openExam.child.displayName, exact: true });
                 await studentGroup.waitFor();
                 await studentGroup.getByRole('article').filter({ hasText: openExam.before.title }).getByRole('button', { name: '查看', exact: true }).click();

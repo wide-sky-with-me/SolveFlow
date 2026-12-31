@@ -138,6 +138,68 @@ it('allocates remaining points across unanswered items, respecting complete grou
   expect(rewriteGoal('ap',plan,4,[])).toBeUndefined();
 });
 
+it('preserves the AP writing budget and replans from published scores when the last essay changes',()=>{
+  const plan={module:'writing',target:6,rows:Array<string>(3).fill(writingRule('ap')??''),rewriteTolerance:1};
+  const grade=(earned:number)=>[mark('Thesis',1),mark('Evidence',4,earned-1),mark('Depth',1,0)];
+  const planned=[1,2,3].map(i=>rewriteGoal('ap',plan,i,[]));
+  expect(planned).toEqual([1,4,4].map(Evidence=>({Thesis:1,Evidence,Depth:0})));
+  expect(rewriteGoal('ap',plan,3,[grade(5),grade(3)])).toEqual({Thesis:1,Evidence:3,Depth:0});
+  expect(rewriteGoal('ap',plan,3,[grade(5),grade(5),grade(5)])).toEqual({Thesis:1,Evidence:1,Depth:0});
+  expect(rewriteGoal('ap',plan,3,[grade(2),grade(2)])).toEqual({Thesis:1,Evidence:4,Depth:1});
+  expect(rewriteGoal('ap',{...plan,target:17},2,[grade(4),undefined,grade(4)])).toEqual({Thesis:0,Evidence:0,Depth:0});
+  for(let loss=0;loss<=18;loss++){
+    const goals=[1,2,3].map(i=>Object.values(rewriteGoal('ap',{...plan,target:loss},i,[])??{}).reduce((a,b)=>a+b,0));
+    expect(goals.reduce((a,b)=>a+b,0)).toBe(18-loss);
+    expect(goals.every(score=>score>=0 && score<=6)).toBe(true);
+    const last=rewriteGoal('ap',{...plan,target:loss},3,[grade(5),grade(3),grade(2)]);
+    expect(Object.values(last??{}).reduce((a,b)=>a+b,0)).toBe(Math.max(0,Math.min(6,10-loss)));
+  }
+});
+
+it('uses a SAT practice total only when requested and still reports each observed band',()=>{
+  const rows=[writingRule('sat')??''];
+  const plan={module:'essay',rows,target:4,rewriteTolerance:0};
+  for(let loss=0;loss<=9;loss++){
+    const bands=Object.values(rewriteGoal('sat',{...plan,target:loss},1,[])??{});
+    expect(bands).toHaveLength(3);
+    expect(bands.reduce((a,b)=>a+b,0)).toBe(12-loss);
+    expect(Math.max(...bands)-Math.min(...bands)).toBeLessThanOrEqual(1);
+  }
+  expect(rewriteGoal('sat',plan,1,[])).toEqual({Reading:3,Analysis:2,Writing:3});
+  const scores=[[mark('Reading',4,4),mark('Analysis',4,1),mark('Writing',4,3)]];
+  const total=pointReport(plan,scores,1);
+  expect(total).toMatchObject({gap:0,over:0,allocated:0,items:[{earned:8}]});
+  expect(total.dimensions?.map(d=>[d.goal,d.earned])).toEqual([[null,4],[null,1],[null,3]]);
+  expect(pointReport({...plan,target:{satScores:[3,2,3]}},scores,1)).toMatchObject({gap:1,over:1});
+  expect(pointReport({...plan,target:3,rewriteTolerance:1},scores,1)).toMatchObject({gap:0,over:0});
+  expect(pointReport(plan,[scores[0]?.slice(0,2)],1).remaining).toBe(1);
+  expect(rewriteGoal('sat',{...plan,rewriteTolerance:undefined},1,[])).toBeUndefined();
+  expect(rewriteGoal('sat',{...plan,target:10},1,[])).toBeUndefined();
+});
+
+it('keeps ACT single-reader plans on whole bands and scores the delivered mix independently',()=>{
+  const rows=[writingRule('act')??''];
+  const plan=(actScore:number)=>({module:'writing',target:{actScore},rows,rewriteTolerance:0});
+  for(let score=2;score<=12;score++) {
+    const goal=rewriteGoal('act',plan(score),1,[]);
+    const marks=Object.entries(goal??{}).map(([label,n])=>mark(label,12,n));
+    expect(marks.every(m=>m.earned>=2 && m.earned<=12 && m.earned%2===0)).toBe(true);
+    expect(pointReport(plan(score),[marks])).toMatchObject({remaining:0,gap:0,over:0,items:[{earned:score}]});
+  }
+  const marks=([ideas,support,organization,language]:readonly [number,number,number,number])=>[
+    mark('Ideas',12,2*ideas),mark('Support',12,2*support),
+    mark('Organization',12,2*organization),mark('Language',12,2*language),
+  ];
+  for(const mix of [[3,3,3,3],[3,2,3,4],[3,2,2,4],[3,3,2,3],[3,3,3,2]] as const) {
+    expect(pointReport(plan(6),[marks(mix)])).toMatchObject({allocated:0,gap:0,over:0,items:[{earned:6}]});
+  }
+  expect(pointReport(plan(6),[marks([3,3,3,4])])).toMatchObject({allocated:0,gap:1,items:[{earned:7}]});
+  expect(pointReport({...plan(6),rewriteTolerance:1},[marks([3,3,3,4])])).toMatchObject({gap:0,items:[{earned:7}]});
+  expect(pointReport(plan(6),[undefined])).toMatchObject({remaining:1,items:[{earned:null}]});
+  expect(rewriteGoal('act',plan(6),1,[])).toEqual({Ideas:6,Support:6,Organization:6,Language:4});
+  expect(rewriteGoal('act',{...plan(6),rewriteTolerance:undefined},1,[])).toBeUndefined();
+});
+
 it('compares ACT after rounding and SAT by dimension even if opposite differences cancel',()=>{
   const act={module:'writing',target:{actScore:9},rows:[writingRule('act')??''],rewriteTolerance:1};
   const full=['Ideas','Support','Organization','Language'].map(k=>mark(k,12));

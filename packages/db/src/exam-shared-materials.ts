@@ -1,3 +1,4 @@
+import { FREE_BATCH_TEMPLATE_ID } from '@solveflow/contracts/managed-exam';
 // Decision: .agents/notes/implemented/architecture/2026-12-05-shared-supplement-and-materials.md
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
@@ -20,7 +21,7 @@ export async function attachSharedMaterials(pool: pg.Pool, actor: ExamUser, atte
                 throw conflict('同一请求标识不能用于不同共享材料内容。');
             return previous.response;
         }
-        const meta = await one(c, z.object({ studentId: z.uuid(), studentAllowed: z.boolean(), staffAllowed: z.boolean() }), `SELECT jsonb_build_object('studentId',x.student_id,'studentAllowed',x.ended_at IS NULL AND x.state IN ('in_progress','completed') AND a.state IN ('assigned','completed') AND s.state='published' AND now()>=a.opens_at AND (a.closes_at IS NULL OR now()<a.closes_at),'staffAllowed',u.state='active' AND a.state IN ('assigned','completed') AND s.state='published' AND ((x.ended_at IS NULL AND x.state IN ('in_progress','completed')) OR (x.ended_at IS NOT NULL OR x.state='closed' AND now()>=a.closes_at))) AS value FROM exam_app.exam_attempts x JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id JOIN exam_app.users u ON u.id=x.student_id WHERE x.id=$1`, [attemptId]);
+        const meta = await one(c, z.object({ studentId: z.uuid(), studentAllowed: z.boolean(), staffAllowed: z.boolean() }), `SELECT jsonb_build_object('studentId',x.student_id,'studentAllowed',x.ended_at IS NULL AND x.state IN ('in_progress','completed') AND a.state IN ('assigned','completed') AND s.state='published' AND now()>=a.opens_at AND (a.closes_at IS NULL OR now()<a.closes_at),'staffAllowed',(x.template_id<>'${FREE_BATCH_TEMPLATE_ID}' OR x.ended_at IS NULL) AND u.state='active' AND a.state IN ('assigned','completed') AND s.state='published' AND ((x.ended_at IS NULL AND x.state IN ('in_progress','completed')) OR (x.ended_at IS NOT NULL OR x.state='closed' AND now()>=a.closes_at))) AS value FROM exam_app.exam_attempts x JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id JOIN exam_app.users u ON u.id=x.student_id WHERE x.id=$1`, [attemptId]);
         const isStudent = actor.id === meta.studentId;
         if (isStudent) {
             if (!meta.studentAllowed)

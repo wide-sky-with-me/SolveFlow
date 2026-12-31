@@ -11,19 +11,36 @@ import { prepareExamDraftImages, type PreparedDraftImage } from './image-draft.j
 import { ImageViewer } from './image-viewer.js';
 import { newRequestId } from './request-id.js';
 
-export function SharedMaterialsDialog({ attempt, initialModuleId, initialSlotId, onClose, onApplied }: {
-    attempt: ExamAttempt;
+type MaterialTarget =
+    | { attempt: ExamAttempt; onApplied: (message: string) => void; practice?: never }
+    | { practice: { slots: {id:string; position:number}[]; apply: (targets: Map<string, File[]>) => void }; attempt?: never; onApplied?: never };
+
+function slotLabel(slot: {photographed:boolean; pending:number}) {
+    if (slot.photographed) return '已拍';
+    return slot.pending ? '预挂'+slot.pending : '未拍';
+}
+
+export function SharedMaterialsDialog({ attempt, practice, initialModuleId, initialSlotId, onClose, onApplied }: {
     initialModuleId?: string | undefined;
     initialSlotId?: string | undefined;
     onClose: () => void;
-    onApplied: (message: string) => void;
-}) {
+} & MaterialTarget) {
+    const freeBatch = !attempt || attempt.freeBatch === true;
+    const slots = useMemo(() => {
+        if (attempt) return attempt.slots.map(s => ({
+            id:s.id, position:s.position, moduleId:s.moduleId, photographed:s.revision>0, pending:s.pendingMaterials.length,
+        }));
+        return practice.slots.map(s => ({...s,moduleId:'',photographed:true,pending:0}));
+    }, [attempt,practice]);
+    useEffect(() => {
+        if (freeBatch && attempt?.timing.endedAt) onClose();
+    }, [freeBatch, attempt?.timing.endedAt, onClose]);
     const [photos, setPhotos] = useState<PreparedDraftImage[]>([]);
     const [groupMode, setGroupMode] = useState(true);
     const [activePhotoId, setActivePhotoId] = useState<string | null>(null);
     const [groupSlotIds, setGroupSlotIds] = useState<string[]>(() => initialSlotId ? [initialSlotId] : []);
     const [slotIdsByPhoto, setSlotIdsByPhoto] = useState<Record<string, string[]>>({});
-    const [moduleId, setModuleId] = useState<string>(() => initialModuleId ?? attempt.modules[0]?.id ?? '');
+    const [moduleId, setModuleId] = useState<string>(() => initialModuleId ?? attempt?.modules[0]?.id ?? '');
     const [rangeFrom, setRangeFrom] = useState<number>(1);
     const [rangeTo, setRangeTo] = useState<number>(1);
     const [phase, setPhase] = useState<'idle' | 'importing' | 'saving'>('idle');
@@ -49,8 +66,8 @@ export function SharedMaterialsDialog({ attempt, initialModuleId, initialSlotId,
     }, []);
 
     const moduleSlots = useMemo(
-        () => attempt.slots.filter(s => s.moduleId === moduleId).sort((a, b) => a.position - b.position),
-        [attempt.slots, moduleId],
+        () => slots.filter(s => s.moduleId === moduleId).sort((a, b) => a.position - b.position),
+        [slots, moduleId],
     );
     useEffect(() => {
         if (!moduleSlots.length) return;
@@ -79,7 +96,7 @@ export function SharedMaterialsDialog({ attempt, initialModuleId, initialSlotId,
         if (locked) return;
         const next = new Set(currentSelected);
         if (next.has(slotId)) next.delete(slotId); else next.add(slotId);
-        updateSelected(attempt.slots.filter(s => next.has(s.id)).map(s => s.id));
+        updateSelected(slots.filter(s => next.has(s.id)).map(s => s.id));
     }
 
     function applyRange(select: boolean) {
@@ -92,7 +109,7 @@ export function SharedMaterialsDialog({ attempt, initialModuleId, initialSlotId,
                 if (select) next.add(s.id); else next.delete(s.id);
             }
         }
-        updateSelected(attempt.slots.filter(s => next.has(s.id)).map(s => s.id));
+        updateSelected(slots.filter(s => next.has(s.id)).map(s => s.id));
     }
 
     function clearModule() {
@@ -117,7 +134,7 @@ export function SharedMaterialsDialog({ attempt, initialModuleId, initialSlotId,
             if (photos.length > 0) {
                 const union = new Set<string>();
                 for (const p of photos) for (const id of slotIdsByPhoto[p.id] ?? []) union.add(id);
-                setGroupSlotIds(attempt.slots.filter(s => union.has(s.id)).map(s => s.id));
+                setGroupSlotIds(slots.filter(s => union.has(s.id)).map(s => s.id));
             }
         } else {
             const nextMap: Record<string, string[]> = {};
@@ -192,19 +209,31 @@ export function SharedMaterialsDialog({ attempt, initialModuleId, initialSlotId,
             for (const p of photos) for (const id of slotIdsByPhoto[p.id] ?? []) allTargetIds.add(id);
         }
         let photographed = 0, unphotographed = 0;
-        for (const s of attempt.slots) {
+        for (const s of slots) {
             if (!allTargetIds.has(s.id)) continue;
-            if (s.revision > 0) photographed++; else unphotographed++;
+            if (s.photographed) photographed++; else unphotographed++;
         }
         const unboundPhotos = groupMode ? (groupSlotIds.length ? 0 : photos.length) : photos.filter(p => !(slotIdsByPhoto[p.id]?.length)).length;
         const overLimit = groupMode ? groupSlotIds.length > EXAM_SHARED_MATERIAL_MAX_SLOTS : photos.some(p => (slotIdsByPhoto[p.id]?.length ?? 0) > EXAM_SHARED_MATERIAL_MAX_SLOTS);
         return { totalTargets: allTargetIds.size, photographed, unphotographed, unboundPhotos, overLimit };
-    }, [attempt.slots, groupMode, groupSlotIds, photos, slotIdsByPhoto]);
+    }, [slots, groupMode, groupSlotIds, photos, slotIdsByPhoto]);
 
     const canSubmit = !busy && photos.length > 0 && stats.totalTargets > 0 && stats.unboundPhotos === 0 && !stats.overLimit;
 
     async function submit() {
         if (!canSubmit) return;
+        const groups = groupMode
+            ? [{photos, slotIds:groupSlotIds}]
+            : photos.map(photo=>({photos:[photo],slotIds:slotIdsByPhoto[photo.id] ?? []}));
+        if (practice) {
+            const targets = new Map<string, File[]>();
+            for (const group of groups) for (const id of group.slotIds) {
+                targets.set(id, [...targets.get(id) ?? [], ...group.photos.map(photo => photo.file)]);
+            }
+            try { practice.apply(targets); }
+            catch (error) { setError(error instanceof Error ? error.message : '请检查补图后重试。'); }
+            return;
+        }
         const pendingUploads = photos.filter(p => !p.assetId).length;
         setPhase('saving'); setProgress(pendingUploads > 0 ? { current: 1, total: pendingUploads } : null); setError('');
         const signal = abortRef.current?.signal;
@@ -243,9 +272,9 @@ export function SharedMaterialsDialog({ attempt, initialModuleId, initialSlotId,
             // Freeze draft bindings once the shared-materials write is dispatched so uncertain retries replay the same requestId.
             submitting = true;
             setSubmitted(true);
-            const items = groupMode
-                ? [{ assetIds: photos.map(p => uploadedIds.get(p.id)!), slotIds: groupSlotIds }]
-                : photos.map(p => ({ assetIds: [uploadedIds.get(p.id)!], slotIds: slotIdsByPhoto[p.id] ?? [] }));
+            const items = groups.map(group => ({
+                assetIds: group.photos.map(p => uploadedIds.get(p.id)!), slotIds: group.slotIds,
+            }));
             const result = await api('/attempts/' + attempt.id + '/shared-materials', ExamSharedMaterialsResultSchema, {
                 ...post({
                     requestId: submitRequestId.current,
@@ -285,11 +314,11 @@ export function SharedMaterialsDialog({ attempt, initialModuleId, initialSlotId,
         </p>
         <div className="dialog-footer">
             <button type="button" disabled={busy} onClick={onClose}>{submitted ? '返回题目' : '取消'}</button>
-            <button type="button" className="primary" disabled={!canSubmit} onClick={() => void submit()}>{progressLabel ?? (submitted ? '同步并重试' : '保存共享材料')}</button>
+            <button type="button" className="primary" disabled={!canSubmit} onClick={() => void submit()}>{progressLabel ?? (submitted ? '同步并重试' : freeBatch ? '补图并重答' : '保存共享材料')}</button>
         </div>
     </>;
 
-    return <><Dialog title="共享材料（一图/多图补多题）" className="shared-materials-dialog" size="wide" closeDisabled={busy} notice={error ? <ErrorText error={error}/> : null} footer={footerContent} onClose={onClose}>
+    return <><Dialog title={freeBatch ? '批量补图' : '共享材料（一图/多图补多题）'} className="shared-materials-dialog" size="wide" closeDisabled={busy} notice={error ? <ErrorText error={error}/> : null} footer={footerContent} onClose={onClose}>
         <input ref={fileInput} type="file" accept={IMAGE_INPUT_ACCEPT} hidden onChange={e => { const files = Array.from(e.target.files ?? []); e.target.value = ''; void handleFiles(files); }}/>
         <div className="shared-mode-bar">
             <div className="shared-upload-actions">
@@ -328,7 +357,7 @@ export function SharedMaterialsDialog({ attempt, initialModuleId, initialSlotId,
                 {activeIndex > 0 && <button type="button" className="quiet" disabled={locked} onClick={copyPreviousPhoto}>沿用上一张题号</button>}
             </div>
         </div>}
-        <nav className="module-steps" aria-label="选择模块">{attempt.modules.map(m => <button key={m.id} type="button" className={m.id === moduleId ? 'selected' : ''} aria-pressed={m.id === moduleId} disabled={busy} onClick={() => setModuleId(m.id)}><span className="module-title">{m.title}</span></button>)}</nav>
+        {attempt && !freeBatch && <nav className="module-steps" aria-label="选择模块">{attempt.modules.map(m => <button key={m.id} type="button" className={m.id === moduleId ? 'selected' : ''} aria-pressed={m.id === moduleId} disabled={busy} onClick={() => setModuleId(m.id)}><span className="module-title">{m.title}</span></button>)}</nav>}
         {moduleSlots.length > 0 && <>
             <div className="shared-range-bar">
                 <div className="shared-range-inputs">
@@ -341,13 +370,13 @@ export function SharedMaterialsDialog({ attempt, initialModuleId, initialSlotId,
                 <div className="shared-range-actions">
                     <button type="button" className="secondary" disabled={locked} onClick={() => applyRange(true)}>选中区间</button>
                     <button type="button" className="quiet" disabled={locked} onClick={() => applyRange(false)}>取消区间</button>
-                    <button type="button" className="quiet" disabled={locked} onClick={clearModule}>清空本模块</button>
+                    <button type="button" className="quiet" disabled={locked} onClick={clearModule}>{freeBatch ? '清空选择' : '清空本模块'}</button>
                 </div>
             </div>
             <div className="shared-slot-grid" role="group" aria-label="目标题号">
                 {moduleSlots.map(s => {
                     const checked = currentSelected.has(s.id);
-                    const sub = s.revision > 0 ? '已拍' : s.pendingMaterials.length ? `预挂${s.pendingMaterials.length}` : '未拍';
+                    const sub = slotLabel(s);
                     return <button key={s.id} type="button" aria-pressed={checked} className={'shared-slot-btn' + (checked ? ' selected' : '')} disabled={locked} onClick={() => toggleSlot(s.id)}>
                         <span>{s.position}</span>
                         <small>{sub}</small>

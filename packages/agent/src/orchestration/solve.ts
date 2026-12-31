@@ -10,6 +10,7 @@ export type PhaseExecutor = (input: AgentInput, budget: RunBudget, signal: Abort
 export type SolveRecovery = { execute: PhaseExecutor; prefer?: boolean };
 export type SolveLifecycle = {
   rewrite?: (source: AnswerCandidate) => Promise<string>;
+  reviewed?: (verification: Verification) => void;
   candidate: (candidate: AnswerCandidate) => Promise<void>; verification: () => Promise<() => Promise<void>> };
 const recoverable = new Set<AgentErrorCode>(['MODEL_TIMEOUT', 'MODEL_OUTPUT_INVALID', 'MODEL_UNAVAILABLE', 'MODEL_RATE_LIMITED']);
 const recoverableVerification = new Set<AgentErrorCode>([...recoverable, 'VERIFIER_LIMIT']);
@@ -142,6 +143,7 @@ export async function solve(inputValue: unknown, execute: PhaseExecutor, budget:
         return SolveOutcomeSchema.parse({ schemaVersion: 1, status: "needs_clarification", candidate: policyRefusal(), verified: false });
       }
       availableVerification = verification;
+      lifecycle?.reviewed?.(verification);
       if (verification.verdict !== "fail" || revision === 1 || recoveryUsed) return SolveOutcomeSchema.parse({ schemaVersion: 1, status: "completed", candidate,
         verified: verification.verdict === "pass", verification, warning: null });
       request = { ...request, revision: { candidate, issues: verification.issues } };

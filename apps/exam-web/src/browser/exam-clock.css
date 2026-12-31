@@ -216,8 +216,8 @@
     flex-shrink: 0;
   }
   .student-header.has-exam .header-tools>.icon-button,.student-header.has-exam .appearance-menu>.icon-button {
-    width: 36px;
-    min-height: 40px;
+    width: 44px;
+    min-height: 44px;
     padding: 8px;
   }
   .student-exam-meta h1 {
@@ -418,7 +418,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;

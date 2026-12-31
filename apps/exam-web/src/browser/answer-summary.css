@@ -1,3 +1,34 @@
+.answer-card .section-head:has(+ .question-summary) {
+  margin-bottom: 6px;
+}
+
+.question-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  margin-bottom: 12px;
+  white-space: nowrap;
+}
+
+.question-summary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--line);
+}
+
+.answer-card .answer-question-details {
+  margin-top: 10px;
+}
+
+.answer-explanation {
+  margin-block: 6px 14px;
+}
+
 .answer-summary {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -5,8 +36,8 @@
 
 .answer-summary .answer-options {
   font-size: 28px;
-  background: var(--feedback-bg)!important;
-  color: var(--feedback-ink)!important;
+  background: var(--feedback-bg);
+  color: var(--feedback-ink);
   border: 1px solid var(--feedback-border);
 }
 
@@ -33,7 +64,7 @@
   overflow-wrap: anywhere;
   line-height: 1.5;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .answer-choice-text>* {
@@ -75,7 +106,7 @@
   background: var(--feedback-bg);
   color: var(--feedback-ink);
   font-size: 28px;
-  font-weight: 750;
+  font-weight: 700;
   line-height: 1.4;
   overflow-x: auto;
   overflow-wrap: anywhere;

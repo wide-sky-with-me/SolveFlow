@@ -1,6 +1,7 @@
 // Decision: .agents/notes/implemented/rendering/2026-11-03-heic-import.md
 import { hasHeifHeader, rasterSize, rasterOrientation, imagePreviewSize, MAX_SOURCE_IMAGE_PIXELS } from './formats.js';
 export { IMAGE_INPUT_ACCEPT } from './formats.js';
+export { cameraFrame, encodeFrame, openCamera } from './camera.js';
 const workerPath = '/heic-worker-1-23-5.js';
 const timeoutMs = 30_000;
 const maxPending = 16;

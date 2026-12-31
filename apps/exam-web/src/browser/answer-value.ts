@@ -1,6 +1,23 @@
 import { isStandaloneMath } from './standalone-math.js';
 // Decision: .agents/notes/implemented/rendering/2026-11-07-non-choice-answer-values.md
-type ValueSource = { answer: string; selectedOptions?: readonly string[] | null; responseValue?: string | undefined };
+type ValueSource = { answer: string; selectedOptions?: readonly string[] | null | undefined; responseValue?: string | undefined };
+export function questionExcerpt(text: string): string {
+    const start = text.trim().replace(/^#+\s+/, '').replace(/^\d{1,3}[.、)]\s+/, '').replace(/\s+/g, ' ');
+    const sentence = start.match(/^.*?(?:[。！？!?]|\.(?=\s|$)|$)/u)?.[0] ?? start;
+    const characters = Array.from(sentence.slice(0, 130));
+    return characters.length > 64 ? characters.slice(0, 64).join('').trimEnd() + '…' : sentence;
+}
+
+/** Only fold prose when a separate answer remains visible. */
+export function answerExplanation(source: ValueSource): string | null {
+    if (source.selectedOptions?.length) {
+        const caption = source.answer.trim().replace(/^[A-Z][.、:：]\s*/, '');
+        return answerValue({answer: caption}) ? null : source.answer;
+    }
+    const value = answerValue(source);
+    return value && value !== source.answer.trim() ? source.answer : null;
+}
+
 const label = '(最终(?:答案|结果)|final\\s+(?:answer|result)|答案|结果|answer|result)';
 const markedLine = new RegExp('^' + label + '\\s*[:：]\\s*(.+)$', 'i');
 const markedBold = new RegExp('\\*\\*\\s*' + label + '\\s*[:：]\\s*(.+?)\\*\\*', 'gi');

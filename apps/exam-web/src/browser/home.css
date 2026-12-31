@@ -79,7 +79,7 @@
 .home-answer-total>strong {
   display: block;
   font-size: 52px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.2;
   letter-spacing: -1.6px;
   margin: 10px 0;
@@ -148,7 +148,7 @@
   display: block;
   font-size: 32px;
   line-height: 1.15;
-  font-weight: 650;
+  font-weight: 600;
   margin-top: 5px;
   color: var(--feedback-ink);
 }

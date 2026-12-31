@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ExamTemplatePageSchema } from '@solveflow/contracts/managed-exam';
+import { ExamTemplatePageSchema, FREE_BATCH_TEMPLATE_ID } from '@solveflow/contracts/managed-exam';
 import { EXAM_LABELS, ExamTypeSchema } from '@solveflow/contracts/exam';
 import type { ExamEvent, ExamConcrete } from '@solveflow/contracts/exam-events';
 import { Select } from '@solveflow/web-ui/select';
@@ -52,6 +52,7 @@ export function EventEditor({ initial, template = '', onClose, onSaved }: {
         }
     }
 
+    const free = templateId === FREE_BATCH_TEMPLATE_ID;
     return <Dialog
         title={initial ? '编辑场次' : '新建场次'}
         closeDisabled={busy}
@@ -64,7 +65,10 @@ export function EventEditor({ initial, template = '', onClose, onSaved }: {
                 <input required maxLength={120} value={title} disabled={busy}
                     onChange={event => setTitle(event.target.value)}/>
             </label>
-            <Select
+            <Select label="考试模式" value={free ? 'free' : 'standard'} disabled={busy || !!initial}
+                options={[{ value: 'standard', label: '标准考试' }, { value: 'free', label: '自由批次' }]}
+                onChange={value => { setTemplate(value === 'free' ? FREE_BATCH_TEMPLATE_ID : ''); setExam(''); }}/>
+            {free ? <p className="muted">无需模板或模块。学生可分次上传、插题和补图，最后手动提交。</p> : <><Select
                 label="考试类型"
                 value={exam}
                 disabled={busy || !!initial?.hasStarted}
@@ -85,8 +89,8 @@ export function EventEditor({ initial, template = '', onClose, onSaved }: {
                 onSelect={item => { if (item && !exam) setExam(item.exam); }}
                 required
                 disabled={busy || !!initial?.hasStarted}
-            />
-            {initial?.hasStarted && <p className="muted">已有学生参加，模板已固定；场次名称仍可修改。</p>}
+            /></>}
+            {!free && initial?.hasStarted && <p className="muted">已有学生参加，模板已固定；场次名称仍可修改。</p>}
             <div className="dialog-footer">
                 <button type="button" disabled={busy} onClick={onClose}>取消</button>
                 <button className="primary" disabled={busy || !templateId} type="submit">
@@ -103,6 +107,7 @@ export function ConcreteEditor({ parent, initial, onClose, onSaved }: {
     onClose: () => void;
     onSaved: () => void;
 }) {
+    const free = parent.templateId === FREE_BATCH_TEMPLATE_ID;
     const [timeMode, setTimeMode] = useState(initial?.closesAt ? 'limited' : 'unlimited'),
         [busy, setBusy] = useState(false),
         [ready, setReady] = useState(true),
@@ -158,12 +163,12 @@ export function ConcreteEditor({ parent, initial, onClose, onSaved }: {
         onClose={onClose}
     >
         <form onSubmit={event => void save(event)}>
-            <p className="muted">{parent.title} · {EXAM_LABELS[parent.exam]} · {parent.templateTitle}</p>
+            <p className="muted">{parent.title} · {!free && EXAM_LABELS[parent.exam] + ' · '}{parent.templateTitle}</p>
             <label>
                 考试名称
                 <input name="title" defaultValue={initial?.title ?? ''} required maxLength={120} disabled={busy}/>
             </label>
-            <Select
+            {free ? <p className="muted">不限时间，正常答题并核验，手动提交。</p> : <Select
                 label="考试时间"
                 value={timeMode}
                 onChange={setTimeMode}
@@ -172,7 +177,7 @@ export function ConcreteEditor({ parent, initial, onClose, onSaved }: {
                     { value: 'unlimited', label: '不限时间' },
                     { value: 'limited', label: '限定时间' },
                 ]}
-            />
+            />}
             {timeMode === 'limited' && <div className="sitting-time-fields">
                 <label>
                     开始时间

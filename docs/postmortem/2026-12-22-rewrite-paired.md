@@ -13,7 +13,7 @@
 
 ### 本轮新旧直接对照
 
-两版各 54 次作答。AP 五科各两题、三个目标，ACT 三套题各测 6、7 分，SAT 六篇各测 2/2/2、3/2/3、4/3/4。旧版打包自修改前工作区。题图与目标相同，分别生成原稿。上轮 AP 细则摘要未逐字保存，本轮按原[官方细则](https://apcentral.collegeboard.org/media/pdf/ap26-sg-calculus-ab.pdf)重新整理，两个版本共用。[逐题工作簿](../../exports/solveflow-rewrite-paired.xlsx)列出来源和摘要。
+两版各 54 次作答。AP 五科各两题、三个目标，ACT 三套题各测 6、7 分，SAT 六篇各测 2/2/2、3/2/3、4/3/4。旧版打包自修改前工作区。题图与目标相同，分别生成原稿。上轮 AP 细则摘要未逐字保存，本轮按原[官方细则](https://apcentral.collegeboard.org/media/pdf/ap26-sg-calculus-ab.pdf)重新整理，两个版本共用。本地逐题工作簿 `solveflow-rewrite-paired.xlsx`（单独保存）列出来源和摘要。
 
 箭头左侧为旧版，右侧为新版。区间按模块算，AP 解答题合计精确，ACT ±1 分，SAT 三项各自精确。精确失分要求各结算目标零偏差。核验按题取最终 `verified`。判错但有有效分项仍计分，缺分计未命中。未用模拟扣分补差。
 

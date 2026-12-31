@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { ExamStudentRunSchema, ExamAssignmentCreateSchema, ExamSittingCreateSchema, ExamSubmissionSchema, ExamTemplateCreateSchema, ExamUserCreateSchema } from './managed-exam.js';
+import { questionLevel, FreeBatchEditSchema, FreeBatchImportSchema, ExamStudentRunSchema, ExamAssignmentCreateSchema, ExamSittingCreateSchema, ExamSubmissionSchema, ExamTemplateCreateSchema, ExamUserCreateSchema } from './managed-exam.js';
 const id = '00000000-0000-4000-8000-000000000001';
 describe('managed exam input boundaries', () => {
+    it('groups the weighted score into three levels and omits uncertain estimates', () => {
+        const level = (knowledge: number, solving: number) => questionLevel({knowledge, solving, confidence:'medium'});
+        expect([level(3,2), level(2,3), level(4,3), level(3,4)]).toEqual(['easy','medium','medium','hard']);
+        expect(questionLevel({knowledge:5, solving:5, confidence:'low'})).toBeUndefined();
+        expect(questionLevel(null)).toBeUndefined();
+    });
     it('limits student reruns to a known revision and explicit request without staff or model inputs', () => {
         const base={requestId:id,expectedRevision:1,expectedRunId:id,expectedReviewId:null};expect(ExamStudentRunSchema.safeParse(base).success).toBe(true);
         for(const extra of [{studentId:id},{action:'verify'},{model:'arbitrary'},{assetIds:[id]},{expectedRevision:0}])expect(ExamStudentRunSchema.safeParse({...base,...extra}).success).toBe(false);
@@ -146,4 +152,22 @@ describe('published fill response values', () => {
         for (const extra of [{responseValue:''},{responseValue:'x'.repeat(81)},{responseValue:'29',selectedOptions:['B']},{responseValue:'29',simulated:true},{responseValue:'29',verified:false,humanConfirmed:true}])
             expect(ExamPresentationSchema.safeParse({...base,...extra}).success).toBe(false);
     });
+});
+
+it('rejects duplicate images and out-of-bounds free batch drafts', () => {
+  const item = {assetId:'67d0969c-9ccd-4726-87c6-9b345d55d829',beforeId:null};
+  const draft = {requestId:'b26ca902-99d3-4742-a6e3-eac796669ea9',expectedCount:0,items:[item]};
+  expect(FreeBatchImportSchema.safeParse(draft).success).toBe(true);
+  const tooMany = Array.from({length:101}, (_,i) => ({...item,assetId:'67d0969c-9ccd-4726-87c6-'+String(i).padStart(12,'0')}));
+  for (const invalid of [{items:[]},{items:[item,item]},{items:tooMany},{expectedCount:300},{owner:'student'}])
+    expect(FreeBatchImportSchema.safeParse({...draft,...invalid}).success).toBe(false);
+});
+
+it('accepts only an ordered subset of the original free batch including an empty result',()=>{
+    const other='00000000-0000-4000-8000-000000000002';
+    const edit={requestId:id,expectedIds:[id,other],orderedIds:[other,id]};
+    expect(FreeBatchEditSchema.safeParse(edit).success).toBe(true);
+    expect(FreeBatchEditSchema.safeParse({...edit,orderedIds:[]}).success).toBe(true);
+    for(const invalid of [{orderedIds:[id,id]},{expectedIds:[id,id]},{expectedIds:[id]},{owner:id},{expectedIds:[]}])
+        expect(FreeBatchEditSchema.safeParse({...edit,...invalid}).success).toBe(false);
 });

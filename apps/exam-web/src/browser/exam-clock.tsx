@@ -55,7 +55,7 @@ export function ExamClock({ timing, compact = false, onDeadline }: { timing: Exa
   </div>;
 }
 
-export function EndExamButton({ id, timing, title, studentName, onEnded }: { id: string; timing: ExamTiming; title: string; studentName?: string; onEnded: () => Promise<unknown> }) {
+export function EndExamButton({ id, timing, title, studentName, freeBatch, onEnded }: { id: string; timing: ExamTiming; title: string; studentName?: string; freeBatch?: boolean | undefined; onEnded: () => Promise<unknown> }) {
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const current = useRef<AbortController | null>(null);
   useEffect(() => () => current.current?.abort(), []);
@@ -71,10 +71,10 @@ export function EndExamButton({ id, timing, title, studentName, onEnded }: { id:
     } catch (error) { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : '结束失败，请重试。'); }
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
-  return <>{!timing.endedAt && timing.startedAt && <button className="quiet end-exam-button" onClick={() => { setOpen(true); setError(''); }}>结束考试</button>}
-    {open && !timing.endedAt && <Dialog title="结束本场考试？" closeDisabled={busy} onClose={() => setOpen(false)}>
-      <p><strong>{studentName ? studentName + ' · ' : ''}{title}</strong></p><p>结束后停止未完成的答题，保留已保存的题目和答案，不能继续拍题。用时将固定保存。</p>
-      <ErrorText error={error}/><div className="dialog-footer"><button disabled={busy} onClick={() => setOpen(false)}>继续考试</button><button className="primary" disabled={busy} onClick={() => void finish()}>{busy ? '正在结束…' : '确认结束'}</button></div>
+  return <>{!timing.endedAt && timing.startedAt && <button className="quiet end-exam-button" onClick={() => { setOpen(true); setError(''); }}>{freeBatch ? '提交批次' : '结束考试'}</button>}
+    {open && !timing.endedAt && <Dialog title={freeBatch ? '提交本批次？' : '结束本场考试？'} closeDisabled={busy} onClose={() => setOpen(false)}>
+      <p><strong>{studentName ? studentName + ' · ' : ''}{title}</strong></p><p>{freeBatch ? '提交后不能再加题或补图。已接收的题目会继续答题和核验，可随时查看结果。' : '结束后停止未完成的答题，保留已保存的题目和答案，不能继续拍题。用时将固定保存。'}</p>
+      <ErrorText error={error}/><div className="dialog-footer"><button disabled={busy} onClick={() => setOpen(false)}>{freeBatch ? '返回' : '继续考试'}</button><button className="primary" disabled={busy} onClick={() => void finish()}>{busy ? '正在结束…' : freeBatch ? '确认提交' : '确认结束'}</button></div>
     </Dialog>}
   </>;
 }

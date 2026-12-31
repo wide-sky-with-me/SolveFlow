@@ -10,9 +10,11 @@
 4. `pnpm start:exam-web`在回环3190启动API。`liveCalls=false`时可以管理用户/考试，提交解题会明确报未配置。
 5. 真实答题在私有配置加入`WebStoredModelsSchema`格式的`models`（solver/verifier、HTTPS端点），设置`liveCalls=true`。密钥只存服务端；两套方案见[服务配置](../subsystems/managed-model-services.md)。
 
-登录后创建学生及老师账号（老师使用“老师/技术支持”身份），添加所需版本的考试模板。在“考试安排 → 场次”新建父场次，填写名称并选择类型与模板；进入“查看考试”，再“新建具体考试”设置名称、时间、学生、多位老师及答案模式。场次人员从下级分配自动汇总。
+建学生和“老师/技术支持”账号。在“考试安排 → 场次”建场次，点“查看考试 → 新建具体考试”，填名称、学生、老师（可多选）。标准考试先建好并选定模板，另设时间和答案模式。[自由批次](../subsystems/managed-exam-events.md#自由批次)免选模板。
 
-两级“编辑”均可改名；具体考试“人员与错题配置”可追加学生、逐人改老师及入场前的[错题配置](../subsystems/managed-exam-simulation.md)。删除须确认，进行中的考试须先结束。规则见[场次分层](../subsystems/managed-exam-events.md)及[分配](../subsystems/managed-exam-allocations.md)。限定时间按浏览器时区填写、UTC保存；不限时间由学生点击开始，双方结束规则归[计时](../subsystems/managed-exam-timing.md)。错题模拟不承诺精确分数。
+两级可改名，删除须确认，进行中须先结束。考试可追加学生、逐人改老师及入场前的[错题配置](../subsystems/managed-exam-simulation.md)，见[分配](../subsystems/managed-exam-allocations.md)。[限时](../subsystems/managed-exam-timing.md)按浏览器时区填写，UTC 保存。不限时由学生点开始。模拟不保证精确分数。
+
+无可进入的考试时，[临时答题](../subsystems/temporary-photo-practice.md#临时批次)可多选。需跟踪请发布自由批次。
 
 ## 看板与统计
 
@@ -51,15 +53,15 @@
 
 ## 隔离验证
 
-`pnpm test:exam-web --image=postgres:17.11-alpine3.23`先构建，再用随机临时容器执行回归，各组180秒，失败即停止。分组由[测试入口](../../scripts/test-managed-exams.mjs)维护，可用`--suite=management`单跑场次与消息，其他选择见脚本。须预先准备17系镜像，测试不自动下载。
+`pnpm test:exam-web --image=postgres:17.11-alpine3.23`先构建，再用随机临时容器执行回归，各组180秒，失败即停止。分组由[测试入口](../../scripts/test-managed-exams.mjs)维护，用`--suite=management`单跑场次与消息。须预先准备17系镜像，测试不自动下载。
 
 Chrome须安装到`/usr/bin/google-chrome`；`SOLVEFLOW_TEST_CHROME`仅部分夹具支持。只用合成题和假模型；容器仅映射回环随机端口，内存盘，结束删除。截图位于忽略的`.runtime/`，具体目录看测试源码或验收报告。
 
 ## 计时升级与回退
 
-应用与 bootstrap 缺[迁移](../../packages/db/src/migrate.ts)时报 `EXAM_MIGRATION_REQUIRED`。读卷依赖[共享材料表](../../packages/db/migrations/0014_exam_shared_materials.sql)。[迁移 17](../../packages/db/migrations/0017_exam_simulation_v3.sql)仅更新[新计划策略](../subsystems/managed-exam-simulation.md)，[迁移 18](../../packages/db/migrations/0018_exam_rewrite.sql)增加[内部原稿](../subsystems/managed-exam-writing.md)，[迁移 19](../../packages/db/migrations/0019_practice_records.sql)增加[临时答题记录](../subsystems/temporary-photo-practice.md)。停写、排空、备份后运行 migrate，再同步更新 API、worker、events 和前端。禁用 reset/drop，保留不限时数据的 NULL 截止时间。
+缺[迁移](../../packages/db/src/migrate.ts)时报 `EXAM_MIGRATION_REQUIRED`。读卷依赖[共享材料表](../../packages/db/migrations/0014_exam_shared_materials.sql)。[迁移 17](../../packages/db/migrations/0017_exam_simulation_v3.sql)仅更新[新计划策略](../subsystems/managed-exam-simulation.md)，[迁移 18](../../packages/db/migrations/0018_exam_rewrite.sql)增加[内部原稿](../subsystems/managed-exam-writing.md)，[迁移 19](../../packages/db/migrations/0019_practice_records.sql)增加[临时答题记录](../subsystems/temporary-photo-practice.md)。[迁移 20](../../packages/db/migrations/0020_free_batch_uploads.sql)支持批次先传图。[迁移 21](../../packages/db/migrations/0021_practice_review.sql)增加[复盘](../subsystems/temporary-photo-practice.md#复盘与文档整理)，回退保留新列。迁移 22 保留已删题并以视图读取有效题。停写、排空、备份后运行 migrate，再同步更新 API、worker、events 和前端。禁用 reset/drop，保留不限时数据的 NULL 截止时间。
 
-迁移 9 加入草稿和改答通知，10 加入教师消息，11 为每场考试建同名父场次，保留同名记录及考试、分配 ID。升级后检查旧学生记录、成员汇总及两级改名。旧接口建考自动创建父场次。回退应用会失去分层及消息界面，须保留增量表。失败保留备份与卷，在隔离库验证恢复。
+迁移 9–11 加入草稿、通知、消息及同名父场次，保留同名记录和原 ID。升级后检查旧学生记录、成员汇总及两级改名。旧接口自动建场次。回退应用会失去分层及消息界面，须保留增量表。失败保留备份与卷，在隔离库验证恢复。
 
 ## 容器入口
 

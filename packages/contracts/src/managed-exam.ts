@@ -75,6 +75,7 @@ export const ExamNavigationResultSchema = z.strictObject({ id, slotId: id.nullab
 export const ExamActivitySchema = z.strictObject({ id, action: z.enum(['select_slot', 'select_module', 'skip_slot', 'skip_module']), moduleTitle: text(80), position: z.number().int().positive().nullable(), targetSlotId: id.nullable(), affectedCount: z.number().int().nonnegative(), createdAt: z.iso.datetime({ offset: true }) });
 export const ExamUploadQuerySchema = z.strictObject({ slotId: id });
 export const EXAM_ANSWER_VALUES_HEADER = 'x-solveflow-answer-values';
+export const EXAM_QUESTION_LEVEL_HEADER = 'x-solveflow-question-level';
 export const ExamPresentationSchema = z.strictObject({ responseValue: text(80).optional(), answer: z.string().max(MAX_RENDERED_ANSWER), selectedOptions: z.array(text(10)).max(10).nullable(), simulated: z.boolean(), verified: z.boolean(), humanConfirmed: z.boolean().default(false), notAppliedReason: z.string().max(200).nullable() }).refine(v => !v.humanConfirmed || (!v.verified && !v.simulated)).refine(v => !v.responseValue || (!v.simulated && !v.humanConfirmed && !v.selectedOptions?.length));
 export type ExamPresentation = z.infer<typeof ExamPresentationSchema>;
 /** Shared by the teacher form and server; selection is the single source for choice answers. */
@@ -107,6 +108,13 @@ export type SimulationDecision = z.infer<typeof SimulationDecisionSchema>;
 export function difficultyScore({ knowledge, solving }: Difficulty) {
     return (knowledge * 2 + solving * 3) / 5;
 }
+export const QuestionLevelSchema = z.enum(['easy','medium','hard']);
+export type QuestionLevel = z.infer<typeof QuestionLevelSchema>;
+export function questionLevel(difficulty: Difficulty | null | undefined): QuestionLevel | undefined {
+    if (!difficulty || difficulty.confidence === 'low') return undefined;
+    const score = difficultyScore(difficulty);
+    return score < 2.5 ? 'easy' : score < 3.5 ? 'medium' : 'hard';
+}
 const planAction = z.enum(['original', 'simulate_alternative']);
 export const ExamSlotSchema = z.strictObject({ id, moduleId: id, position: z.number().int().positive(), ordinal: z.number().int().positive(), revision: z.number().int().nonnegative(), status: z.enum(['empty', 'queued', 'understanding', 'solving', 'verifying', 'revising', 'completed', 'needs_clarification', 'failed', 'cancelled', 'interrupted']), completedOnce: z.boolean(), deferred: z.boolean().default(false), skipped: z.boolean().default(false), runId: id.nullable(), reviewId: id.nullable().default(null), errorCode: z.string().max(100).nullable(), presentation: ExamPresentationSchema.nullable(), draft: z.strictObject({ answer: text(MAX_ANSWER_CHARACTERS), selectedOptions: z.array(text(10)).max(10).nullable(), createdAt: z.iso.datetime({ offset: true }) }).nullable().default(null), images: z.array(z.strictObject({ id, role: z.enum(['primary', 'material']) })).max(EXAM_MATERIAL_COUNT + 1), pendingMaterials: z.array(z.strictObject({ id })).max(EXAM_MATERIAL_COUNT).default([]), planAction: planAction.optional(),
     initialPlanAction: planAction.optional(), difficulty: DifficultySchema.optional(), simulationDecision: SimulationDecisionSchema.optional(),
@@ -119,10 +127,10 @@ export const ExamTimingSchema = z.strictObject({
 });
 export type ExamTiming = z.infer<typeof ExamTimingSchema>;
 const legacyTiming = { startedAt: null, endedAt: null, endedBy: null, elapsedSeconds: 0, remainingSeconds: null, serverNow: '1970-01-01T00:00:00.000Z' } as const;
-export const ExamAttemptSchema = z.strictObject({ pointReports:z.array(PointReportSchema).max(16).optional(), id, assignmentId: id, studentId: id, studentName: text(80), title: text(120), exam: ExamTypeSchema, timing: ExamTimingSchema.default(legacyTiming), state: z.enum(['ready', 'in_progress', 'completed', 'closed', 'cancelled']), opensAt: z.iso.datetime({ offset: true }), closesAt: z.iso.datetime({ offset: true }).nullable(), nextSlotId: id.nullable(), latestAnswerSlotId: id.nullable().default(null), viewedSlotId: id.nullable().default(null), lastSeq: z.number().int().nonnegative(), navigationVersion: z.number().int().nonnegative().default(0), activity: z.array(ExamActivitySchema).max(30).default([]), simulation: z.boolean(), modules: z.array(ExamModuleSchema.extend({ id, position: z.number().int().positive(), state: z.enum(['locked', 'available', 'in_progress', 'completed']) })).max(16), slots: z.array(ExamSlotSchema).max(4800), alerts: z.array(ExamAlertSchema).max(4800).default([]), resolutions: z.array(ExamResolutionSchema).max(4800).default([]), answerRevisions: z.array(ExamAnswerRevisionSchema).max(4800).default([]) });
+export const ExamAttemptSchema = z.strictObject({ freeBatch: z.literal(true).optional(), pointReports:z.array(PointReportSchema).max(16).optional(), id, assignmentId: id, studentId: id, studentName: text(80), title: text(120), exam: ExamTypeSchema, timing: ExamTimingSchema.default(legacyTiming), state: z.enum(['ready', 'in_progress', 'completed', 'closed', 'cancelled']), opensAt: z.iso.datetime({ offset: true }), closesAt: z.iso.datetime({ offset: true }).nullable(), nextSlotId: id.nullable(), latestAnswerSlotId: id.nullable().default(null), viewedSlotId: id.nullable().default(null), lastSeq: z.number().int().nonnegative(), navigationVersion: z.number().int().nonnegative().default(0), activity: z.array(ExamActivitySchema).max(30).default([]), simulation: z.boolean(), modules: z.array(ExamModuleSchema.extend({ id, position: z.number().int().positive(), state: z.enum(['locked', 'available', 'in_progress', 'completed']) })).max(16), slots: z.array(ExamSlotSchema).max(4800), alerts: z.array(ExamAlertSchema).max(4800).default([]), resolutions: z.array(ExamResolutionSchema).max(4800).default([]), answerRevisions: z.array(ExamAnswerRevisionSchema).max(4800).default([]) });
 export type ExamAttempt = z.infer<typeof ExamAttemptSchema>;
 export const ExamHumanReviewSchema = z.strictObject({ id, revision: z.number().int().positive(), teacherName: text(80), answer: text(MAX_ANSWER_CHARACTERS), selectedOptions: z.array(text(10)).max(10).nullable(), note: text(2000), createdAt: z.iso.datetime({ offset: true }) });
-export const ExamDetailSchema = z.strictObject({ slot: ExamSlotSchema, problem: ProblemStatementSchema.nullable(), outcome: SolveOutcomeSchema.nullable(), humanReviews: z.array(ExamHumanReviewSchema).max(100).default([]), revisions: z.array(z.strictObject({ revision: z.number().int().positive(), reason: text(20), createdAt: z.iso.datetime({ offset: true }) })).max(100) });
+export const ExamDetailSchema = z.strictObject({ slot: ExamSlotSchema, questionLevel: QuestionLevelSchema.optional(), problem: ProblemStatementSchema.nullable(), outcome: SolveOutcomeSchema.nullable(), humanReviews: z.array(ExamHumanReviewSchema).max(100).default([]), revisions: z.array(z.strictObject({ revision: z.number().int().positive(), reason: text(20), createdAt: z.iso.datetime({ offset: true }) })).max(100) });
 const reviewVersion = { requestId: id, expectedRevision: z.number().int().positive(), expectedRunId: id.nullable(), expectedReviewId: id.nullable().default(null) };
 export const ExamStudentRunSchema = z.strictObject(reviewVersion);
 export const ExamTeacherRunSchema = z.strictObject({ ...reviewVersion, action: z.enum(['solve', 'verify']) });
@@ -138,7 +146,7 @@ export const ExamWsClientSchema = z.discriminatedUnion('type', [z.strictObject({
 export const ExamWsServerSchema = z.discriminatedUnion('type', [z.strictObject({ type: z.literal('changed'), attemptId: id, lastSeq: z.number().int().nonnegative() }), z.strictObject({ type: z.literal('heartbeat') })]);
 export const ExamSessionSchema = z.strictObject({ user: ExamUserSchema, expiresAt: z.iso.datetime({ offset: true }) });
 export const ExamForceLogoutResultSchema = z.strictObject({ ok: z.literal(true), revokedCount: z.number().int().nonnegative() });
-export const ExamProgressSchema = z.strictObject({ timing: ExamTimingSchema.default(legacyTiming), assignmentId: id, attemptId: id.nullable(), studentId: id.optional(), studentUsername: text(64).optional(), sittingId: id.optional(), eventTitle: z.string().max(120).optional(), exam: ExamTypeSchema.optional(), entryState: ExamAssignmentEntrySchema.nullable().default(null), studentName: text(80), title: text(120), moduleTitle: z.string(), currentPosition: z.number().int().positive().nullable().default(null), skipped: z.number().int().nonnegative().default(0), unphotographed: z.number().int().nonnegative().default(0), navigationAt: z.iso.datetime({ offset: true }).nullable().default(null), answered: z.number().int().nonnegative(), verified: z.number().int().nonnegative(), humanConfirmed: z.number().int().nonnegative().default(0), total: z.number().int().nonnegative(), active: z.number().int().nonnegative(), attention: z.number().int().nonnegative(), online: z.boolean() });
+export const ExamProgressSchema = z.strictObject({ freeBatch: z.literal(true).optional(), timing: ExamTimingSchema.default(legacyTiming), assignmentId: id, attemptId: id.nullable(), studentId: id.optional(), studentUsername: text(64).optional(), sittingId: id.optional(), eventTitle: z.string().max(120).optional(), exam: ExamTypeSchema.optional(), entryState: ExamAssignmentEntrySchema.nullable().default(null), studentName: text(80), title: text(120), moduleTitle: z.string(), currentPosition: z.number().int().positive().nullable().default(null), skipped: z.number().int().nonnegative().default(0), unphotographed: z.number().int().nonnegative().default(0), navigationAt: z.iso.datetime({ offset: true }).nullable().default(null), answered: z.number().int().nonnegative(), verified: z.number().int().nonnegative(), humanConfirmed: z.number().int().nonnegative().default(0), total: z.number().int().nonnegative(), active: z.number().int().nonnegative(), attention: z.number().int().nonnegative(), online: z.boolean() });
 const count = z.number().int().nonnegative();
 export const ExamDashboardQuerySchema = z.strictObject({ sittingId: id.optional() });
 export const ExamDashboardSchema = z.strictObject({
@@ -148,7 +156,7 @@ export const ExamDashboardSchema = z.strictObject({
     distribution: z.array(z.strictObject({ state: z.enum(['unphotographed', 'processing', 'attention', 'answered', 'waiting']), count })).length(5),
     throughput: z.array(z.strictObject({ at: z.iso.datetime({ offset: true }), ai: count, human: count })).length(12),
     issues: z.array(z.strictObject({ reason: ExamAlertReasonSchema, count })).max(7),
-    modules: z.array(z.strictObject({ exam: ExamTypeSchema, title: text(80), sectionCode: text(40), total: count, answered: count, attention: count })).max(8),
+    modules: z.array(z.strictObject({ freeBatch: z.literal(true).optional(), exam: ExamTypeSchema, title: text(80), sectionCode: text(40), total: count, answered: count, attention: count })).max(8),
     students: z.array(ExamProgressSchema).max(8),
 });
 export type ExamDashboard = z.infer<typeof ExamDashboardSchema>;
@@ -192,3 +200,22 @@ export const ExamAssignmentPageSchema = examPageSchema(ExamAssignmentSchema).ext
 export const ExamProgressPageSchema = examPageSchema(ExamProgressSchema).extend({ onlineTotal: count });
 export const ExamChoiceSchema = z.strictObject({ id, label: text(200) });
 export const ExamChoicePageSchema = examPageSchema(ExamChoiceSchema);
+
+export { batchImportLayout, numberBatchImportLayout } from './batch-import-placement.js';
+export * from './batch-photo-order.js';
+// The server owns this internal template. Generic, fixed exams keep their existing semantics.
+export const FREE_BATCH_TEMPLATE_ID = '69dd6c1d-b59e-4104-b147-155f2789cd01';
+export const FREE_BATCH_CAPACITY = 300;
+export const FREE_BATCH_IMPORT_LIMIT = 100;
+export const FreeBatchImportSchema = z.strictObject({
+    requestId: id,
+    expectedCount: z.number().int().min(0).max(FREE_BATCH_CAPACITY),
+    items: z.array(z.strictObject({ assetId: id, beforeId: id.nullable() })).min(1).max(FREE_BATCH_IMPORT_LIMIT),
+}).refine(v => new Set(v.items.map(i => i.assetId)).size === v.items.length, '同一张新题图只能添加一次。')
+  .refine(v => v.expectedCount + v.items.length <= FREE_BATCH_CAPACITY, '每个自由批次最多 300 题。');
+export const FreeBatchResultSchema = z.strictObject({ slotIds: uniqueIds(FREE_BATCH_IMPORT_LIMIT).min(1) });
+export const FreeBatchEditSchema = z.strictObject({
+    requestId: id,
+    expectedIds: uniqueIds(FREE_BATCH_CAPACITY).min(1),
+    orderedIds: uniqueIds(FREE_BATCH_CAPACITY),
+}).refine(v=>v.orderedIds.every(slotId=>v.expectedIds.includes(slotId)), '只能调整当前批次中的题目。');

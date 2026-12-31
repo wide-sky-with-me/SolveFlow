@@ -1,3 +1,5 @@
+import { DifficultySchema } from '@solveflow/contracts/agent';
+import { questionLevel, FREE_BATCH_TEMPLATE_ID } from '@solveflow/contracts/managed-exam';
 // Decision: .agents/notes/implemented/architecture/2026-12-05-simulation-staff-visibility.md
 // Decision: .agents/notes/implemented/architecture/2026-11-09-managed-backend-performance.md
 import { pinRunModelService } from './exam-model-services.js';
@@ -58,6 +60,7 @@ export async function startAttempt(pool: pg.Pool, actor: ExamUser, assignmentId:
             const moduleId = randomUUID(), templateModule = moduleIds.get(i + 1);
             if (!templateModule) throw new Error('TEMPLATE_MODULE_MISSING');
             modules.push({id:moduleId,template_module_id:templateModule,position:i+1,section_code:module.sectionCode,title:module.title,question_count:module.questionCount,rules_snapshot:module,state:i===0?'in_progress':'available'});
+            if (template.id===FREE_BATCH_TEMPLATE_ID) continue;
             const wrong = assignment.settings.mode === 'practice_simulation' ? (assignment.settings.wrongCounts[i] ?? 0) : 0;
             const selected = new Set<number>();
             for (let j = 0; j < wrong; j++) {
@@ -119,7 +122,9 @@ export async function snapshot(pool: pg.Pool, actor: ExamUser, attemptId: string
     });
     return tx(pool, async (c) => {
         await scope(c, actor, await attemptAssignment(c, attemptId));
-        let value = await one(c, ExamAttemptSchema, `SELECT jsonb_build_object('id',x.id,'assignmentId',a.id,'studentId',x.student_id,'studentName',u.display_name,'title',s.title,'exam',x.template_snapshot->>'exam','state',x.state,'timing',${attemptTimingJson},'opensAt',a.opens_at,'closesAt',a.closes_at,'nextSlotId',x.next_slot_id,'latestAnswerSlotId',${latestAnswerSlot},'viewedSlotId',x.viewed_slot_id,'navigationVersion',x.navigation_version,'activity',coalesce((SELECT jsonb_agg(h.value ORDER BY h.navigation_version DESC) FROM (SELECT ${activityJson} AS value,n.navigation_version FROM ${activityFrom} WHERE n.attempt_id=x.id ORDER BY n.navigation_version DESC LIMIT 30) h),'[]'::jsonb),'lastSeq',coalesce((SELECT last_seq FROM exam_app.attempt_streams WHERE attempt_id=x.id),0),'simulation',p.mode='practice_simulation','resolutions',${unreadResolutions},'answerRevisions',${unreadAnswerRevisions},'alerts',coalesce((SELECT jsonb_agg(${incidentJson} ORDER BY i.opened_at,q.ordinal) FROM ${incidentFrom} WHERE i.attempt_id=x.id AND i.resolved_at IS NULL),'[]'::jsonb),'modules',(SELECT jsonb_agg((m.rules_snapshot || jsonb_build_object('id',m.id,'position',m.position,'state',m.state)) ORDER BY m.position) FROM exam_app.attempt_modules m WHERE m.attempt_id=x.id),'slots',(SELECT jsonb_agg(${slotJson} ORDER BY q.ordinal) FROM ${slotFrom} WHERE q.attempt_id=x.id)) AS value FROM exam_app.exam_attempts x JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id JOIN exam_app.users u ON u.id=x.student_id JOIN exam_app.delivery_policies p ON p.id=x.delivery_policy_id WHERE x.id=$1`, [attemptId, actor.id]);
+        let value = await one(c, ExamAttemptSchema, `SELECT jsonb_build_object('id',x.id,'assignmentId',a.id,'studentId',x.student_id,'studentName',u.display_name,'title',s.title,'exam',x.template_snapshot->>'exam','state',x.state,'timing',${attemptTimingJson},'opensAt',a.opens_at,'closesAt',a.closes_at,'nextSlotId',x.next_slot_id,'latestAnswerSlotId',${latestAnswerSlot},'viewedSlotId',x.viewed_slot_id,'navigationVersion',x.navigation_version,'activity',coalesce((SELECT jsonb_agg(h.value ORDER BY h.navigation_version DESC) FROM (SELECT ${activityJson} AS value,n.navigation_version FROM ${activityFrom} WHERE n.attempt_id=x.id ORDER BY n.navigation_version DESC LIMIT 30) h),'[]'::jsonb),'lastSeq',coalesce((SELECT last_seq FROM exam_app.attempt_streams WHERE attempt_id=x.id),0),'simulation',p.mode='practice_simulation','resolutions',${unreadResolutions},'answerRevisions',${unreadAnswerRevisions},'alerts',coalesce((SELECT jsonb_agg(${incidentJson} ORDER BY i.opened_at,q.ordinal) FROM ${incidentFrom} WHERE i.attempt_id=x.id AND i.resolved_at IS NULL),'[]'::jsonb),'modules',(SELECT jsonb_agg((m.rules_snapshot || jsonb_build_object('id',m.id,'position',m.position,'state',m.state)) ORDER BY m.position) FROM exam_app.attempt_modules m WHERE m.attempt_id=x.id),'slots',coalesce((SELECT jsonb_agg(${slotJson} ORDER BY q.ordinal) FROM ${slotFrom} WHERE q.attempt_id=x.id),'[]'::jsonb)) || CASE WHEN x.template_id='${FREE_BATCH_TEMPLATE_ID}' THEN '{"freeBatch":true}'::jsonb ELSE '{}'::jsonb END AS value FROM exam_app.exam_attempts x JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id JOIN exam_app.users u ON u.id=x.student_id JOIN exam_app.delivery_policies p ON p.id=x.delivery_policy_id WHERE x.id=$1`, [attemptId, actor.id]);
+        // The internal template requires a positive module size. An empty batch has no visible module yet.
+        if (value.freeBatch && !value.slots.length) value.modules = [];
         const isStaffViewer = actor.id !== value.studentId && actor.roles.some(r => r === 'admin' || r === 'manager' || r === 'support');
         if (isStaffViewer && value.simulation) {
             // Staff-only simulation projection: physically omitted from student responses.
@@ -178,13 +183,19 @@ export async function publishedPointMarks(c:Queryable,attemptId:string,slotId?:s
          [attemptId,slotId??null]);
 }
 
-export async function slotDetail(pool: pg.Pool, actor: ExamUser, slotId: string) {
+const ratedDetail = ExamDetailSchema.extend({ rating: DifficultySchema.nullable() });
+export async function slotDetail(pool: pg.Pool, actor: ExamUser, slotId: string, includeLevel = false) {
     return tx(pool, async (c) => {
         const meta = await one(c, z.object({ attemptId: z.uuid(), studentId: z.uuid() }), `SELECT jsonb_build_object('attemptId',attempt_id,'studentId',student_id) AS value FROM exam_app.question_slots WHERE id=$1`, [slotId]);
         await scope(c, actor, await attemptAssignment(c, meta.attemptId));
-        const value = await one(c, ExamDetailSchema, `SELECT jsonb_build_object('slot',${slotJson},'problem',o.outcome#>'{candidate,problem}','outcome',CASE WHEN p.is_simulated AND q.student_id=$2 THEN NULL
+        const {rating, ...value} = await one(c, ratedDetail, `SELECT jsonb_build_object('slot',${slotJson},
+            'rating',CASE WHEN $3 AND p.display_verified AND NOT p.is_simulated THEN
+                (SELECT res.outcome#>'{candidate,difficulty}' FROM exam_app.run_results res WHERE res.run_id=p.source_run_id) END,
+            'problem',o.outcome#>'{candidate,problem}','outcome',CASE WHEN p.is_simulated AND q.student_id=$2 THEN NULL
             WHEN q.student_id=$2 THEN o.outcome #- '{candidate,difficulty}' #- '{candidate,plausibleWrongValues}' #- '{candidate,hasMultipleValidAnswers}' #- '{verification,marks}' #- '{verification,feedback}'
-            ELSE o.outcome END,'humanReviews',(SELECT coalesce(jsonb_agg(value ORDER BY created_at DESC),'[]'::jsonb) FROM (SELECT t.created_at,jsonb_build_object('id',t.id,'revision',rv.revision,'teacherName',tu.display_name,'answer',t.answer_text,'selectedOptions',t.selected_options,'note',t.note,'createdAt',t.created_at) AS value FROM exam_app.teacher_reviews t JOIN exam_app.users tu ON tu.id=t.actor_id JOIN exam_app.question_revisions rv ON rv.id=t.revision_id WHERE t.slot_id=q.id ORDER BY t.created_at DESC LIMIT 100) reviews),'revisions',(SELECT coalesce(jsonb_agg(value ORDER BY revision DESC),'[]'::jsonb) FROM (SELECT revision,jsonb_build_object('revision',revision,'reason',reason,'createdAt',created_at) AS value FROM exam_app.question_revisions WHERE slot_id=q.id ORDER BY revision DESC LIMIT 100) h)) AS value FROM ${slotFrom} LEFT JOIN LATERAL(SELECT res.outcome FROM exam_app.run_results res JOIN exam_app.answer_runs rr ON rr.id=res.run_id WHERE res.slot_id=q.id AND rr.revision_id=q.current_revision_id ORDER BY res.created_at DESC LIMIT 1) o ON true WHERE q.id=$1`, [slotId, actor.id]);
+            ELSE o.outcome END,'humanReviews',(SELECT coalesce(jsonb_agg(value ORDER BY created_at DESC),'[]'::jsonb) FROM (SELECT t.created_at,jsonb_build_object('id',t.id,'revision',rv.revision,'teacherName',tu.display_name,'answer',t.answer_text,'selectedOptions',t.selected_options,'note',t.note,'createdAt',t.created_at) AS value FROM exam_app.teacher_reviews t JOIN exam_app.users tu ON tu.id=t.actor_id JOIN exam_app.question_revisions rv ON rv.id=t.revision_id WHERE t.slot_id=q.id ORDER BY t.created_at DESC LIMIT 100) reviews),'revisions',(SELECT coalesce(jsonb_agg(value ORDER BY revision DESC),'[]'::jsonb) FROM (SELECT revision,jsonb_build_object('revision',revision,'reason',reason,'createdAt',created_at) AS value FROM exam_app.question_revisions WHERE slot_id=q.id ORDER BY revision DESC LIMIT 100) h)) AS value FROM ${slotFrom} LEFT JOIN LATERAL(SELECT res.outcome FROM exam_app.run_results res JOIN exam_app.answer_runs rr ON rr.id=res.run_id WHERE res.slot_id=q.id AND rr.revision_id=q.current_revision_id ORDER BY res.created_at DESC LIMIT 1) o ON true WHERE q.id=$1`, [slotId, actor.id, includeLevel]);
+        const level = questionLevel(rating);
+        if (value.slot.status === 'completed' && value.slot.presentation?.verified && level) value.questionLevel = level;
         const isStaffViewer = actor.id !== meta.studentId && actor.roles.some(r => r === 'admin' || r === 'manager' || r === 'support');
         if (!isStaffViewer) return value;
         const plans = await staffPlans(c, meta.attemptId, slotId);
@@ -248,17 +259,9 @@ export async function submit(pool: pg.Pool, actor: ExamUser, slotId: string, raw
             throw conflict('主图和补图合计最多8张、8MiB，请减少图片或重拍。');
         if (current.runId)
             await c.query(`UPDATE exam_app.answer_runs SET status='cancelled',cancel_requested_at=now(),finished_at=now(),error_code='SUPERSEDED' WHERE id=$1 AND finished_at IS NULL`, [current.runId]);
-        const revisionId = randomUUID(), runId = randomUUID();
-        await c.query('INSERT INTO exam_app.question_revisions(id,slot_id,student_id,revision,reason,input_sha256,created_by,sealed_at) VALUES($1,$2,$3,$4,$5,$6,$3,now())', [revisionId, slotId, actor.id, current.revision + 1, input.kind, hash(images.map(v => v.id).join(':'))]);
-        let material = 0;
-        for (const image of images)
-            await c.query('INSERT INTO exam_app.revision_images(revision_id,student_id,asset_id,role,position) VALUES($1,$2,$3,$4,$5)', [revisionId, actor.id, image.id, image.role, image.role === 'primary' ? 0 : ++material]);
+        const runId = await queueRevision(c,actor,slotId,current.revision+1,input.kind,input.requestId,images);
         if (input.kind === 'initial' && preattached.length)
             await c.query('DELETE FROM exam_app.slot_pending_materials WHERE slot_id=$1', [slotId]);
-        await c.query(`INSERT INTO exam_app.answer_runs(id,slot_id,revision_id,student_id,client_request_id,purpose,status,input_manifest,model_policy_version) VALUES($1,$2,$3,$4,$5,'solve','queued',$6,'managed-v1')`, [runId, slotId, revisionId, actor.id, input.requestId, JSON.stringify({ assetIds: images.map(v => v.id) })]);
-        await pinRunModelService(c, runId, actor.id);
-        await c.query('UPDATE exam_app.question_slots SET current_revision_id=$2,current_run_id=$3,skipped_at=NULL,deferred_at=NULL,version=version+1 WHERE id=$1', [slotId, revisionId, runId]);
-        await c.query('UPDATE exam_app.verification_incidents SET revision_id=$2,source_run_id=$3,updated_at=now() WHERE slot_id=$1 AND resolved_at IS NULL', [slotId, revisionId, runId]);
         await c.query(`INSERT INTO exam_app.idempotency_requests(actor_id,operation,request_id,input_sha256,status,response_status,response,expires_at) VALUES($1,'submission',$2,$3,'completed',202,$4,now()+interval '180 days')`, [actor.id, input.requestId, digest, JSON.stringify({ runId })]);
         await c.query('UPDATE exam_app.exam_attempts SET viewed_slot_id=coalesce(viewed_slot_id,$2) WHERE id=$1', [attemptId, slotId]);
         await event(c, attemptId, 'slot.submitted');
@@ -272,4 +275,19 @@ export async function events(pool: pg.Pool, actor: ExamUser, attemptId: string, 
         const values = await rows(c, z.object({ schemaVersion: z.literal(1), attemptId: z.uuid(), seq: z.coerce.number(), type: z.string() }), `SELECT jsonb_build_object('schemaVersion',schema_version,'attemptId',attempt_id,'seq',seq,'type',event_type) AS value FROM exam_app.attempt_events WHERE attempt_id=$1 AND seq>$2 ORDER BY seq LIMIT 100`, [attemptId, after]);
         return ExamEventsSchema.parse({ events: values, lastSeq: stream.last, reset: after < stream.min || after > stream.last });
     }, true);
+}
+
+/** Shared by normal photo submissions and newly inserted batch questions. */
+export async function queueRevision(c:pg.PoolClient,actor:ExamUser,slotId:string,revision:number,
+    kind:'initial'|'retake'|'supplement',requestId:string,images:readonly {id:string;role:'primary'|'material'}[]) {
+    const revisionId = randomUUID(), runId = randomUUID();
+    await c.query('INSERT INTO exam_app.question_revisions(id,slot_id,student_id,revision,reason,input_sha256,created_by,sealed_at) VALUES($1,$2,$3,$4,$5,$6,$3,now())', [revisionId, slotId, actor.id, revision, kind, hash(images.map(v => v.id).join(':'))]);
+    let material = 0;
+    for (const image of images)
+        await c.query('INSERT INTO exam_app.revision_images(revision_id,student_id,asset_id,role,position) VALUES($1,$2,$3,$4,$5)', [revisionId, actor.id, image.id, image.role, image.role === 'primary' ? 0 : ++material]);
+    await c.query(`INSERT INTO exam_app.answer_runs(id,slot_id,revision_id,student_id,client_request_id,purpose,status,input_manifest,model_policy_version) VALUES($1,$2,$3,$4,$5,'solve','queued',$6,'managed-v1')`, [runId, slotId, revisionId, actor.id, requestId, JSON.stringify({ assetIds: images.map(v => v.id) })]);
+    await pinRunModelService(c, runId, actor.id);
+    await c.query('UPDATE exam_app.question_slots SET current_revision_id=$2,current_run_id=$3,skipped_at=NULL,deferred_at=NULL,version=version+1 WHERE id=$1', [slotId, revisionId, runId]);
+    await c.query('UPDATE exam_app.verification_incidents SET revision_id=$2,source_run_id=$3,updated_at=now() WHERE slot_id=$1 AND resolved_at IS NULL', [slotId, revisionId, runId]);
+    return runId;
 }

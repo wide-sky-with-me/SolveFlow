@@ -14,16 +14,15 @@
   font-size: 17px;
 }
 
-.current-answer .answer-question-details {
-  margin-top: 14px;
-}
-
-.current-answer .answer-question-details>summary {
+.answer-question-details>summary {
   min-height: 44px;
   display: flex;
   align-items: center;
   gap: 8px;
+  cursor: pointer;
 }
+
+.answer-question-details>summary::-webkit-details-marker { display: none; }
 
 .answer-question-details>summary .icon {
   width: 14px;
@@ -303,5 +302,5 @@
 .photo-toolbar + .photo-actions { margin-top: 8px; }
 @media (prefers-reduced-motion:no-preference) {
   .photo-toolbar .icon:last-child { transition: transform var(--ui-fast) var(--ui-ease); }
-  .photo-toolbar + .photo-actions,.answer-question-details[open] > .question-content { animation: ui-page-enter 145ms var(--ui-ease); }
+  .photo-toolbar + .photo-actions { animation: ui-page-enter var(--ui-fast) var(--ui-ease); }
 }

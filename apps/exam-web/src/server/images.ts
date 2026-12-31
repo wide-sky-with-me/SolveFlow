@@ -3,11 +3,11 @@ import sharp from 'sharp';
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import { assignmentAccessSql, audit, attemptAssignment, conflict, forbidden, hash, isAdmin, one, rows, scope, tx } from '@solveflow/db';
-import { EXAM_SOURCE_IMAGE_BYTES, EXAM_SOURCE_IMAGE_PIXELS, EXAM_MODEL_IMAGE_BYTES, type ExamUser, type ExamMediaView } from '@solveflow/contracts/managed-exam';
+import { requireOpenBatch, assignmentAccessSql, audit, attemptAssignment, conflict, forbidden, hash, isAdmin, one, rows, scope, tx } from '@solveflow/db';
+import { FREE_BATCH_TEMPLATE_ID, EXAM_SOURCE_IMAGE_BYTES, EXAM_SOURCE_IMAGE_PIXELS, EXAM_MODEL_IMAGE_BYTES, type ExamUser, type ExamMediaView } from '@solveflow/contracts/managed-exam';
 import type { NormalizedImage, SolverInput } from '@solveflow/contracts/agent';
 import type { ExamStorage } from './storage.js';
-export async function normalizeImages(raw: Uint8Array) {
+export async function normalizeQuestionImage(raw: Uint8Array) {
     if (!raw.length || raw.length > EXAM_SOURCE_IMAGE_BYTES)
         throw conflict('请选择10MiB以内的题图。');
     const metadata = await sharp(raw, { limitInputPixels: EXAM_SOURCE_IMAGE_PIXELS, failOn: 'warning' }).metadata();
@@ -15,20 +15,24 @@ export async function normalizeImages(raw: Uint8Array) {
         throw conflict('请选择JPEG、PNG或WebP图片。');
     const source = await sharp(raw, { limitInputPixels: EXAM_SOURCE_IMAGE_PIXELS, failOn: 'warning' }).rotate().flatten({ background: '#fff' }).jpeg({ quality: 96 }).toBuffer({ resolveWithObject: true });
     const model = await sharp(source.data).resize({ width: 2048, height: 2048, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 92 }).toBuffer({ resolveWithObject: true });
-    const thumbnail = await sharp(source.data).resize({ width: 320, height: 320, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer({ resolveWithObject: true });
     if (source.data.length > EXAM_SOURCE_IMAGE_BYTES || model.data.length > EXAM_MODEL_IMAGE_BYTES)
         throw conflict('图片处理后仍过大，请缩小或重拍。');
+    return { source, model };
+}
+export async function normalizeImages(raw: Uint8Array) {
+    const {source,model}=await normalizeQuestionImage(raw);
+    const thumbnail = await sharp(source.data).resize({ width: 320, height: 320, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer({ resolveWithObject: true });
     return { source, model, thumbnail };
 }
-async function uploadForSlot(pool: Pool, storage: ExamStorage, studentId: string, attemptId: string, slotId: string, requestId: string, raw: Uint8Array, extraMediaAttemptId?: string) {
+async function uploadForSlot(pool: Pool, storage: ExamStorage, studentId: string, attemptId: string, slotId: string|null, requestId: string, raw: Uint8Array, extraMediaAttemptId?: string) {
     const images = await normalizeImages(raw);
     const inputHash = hash(raw);
     const reservation = await tx(pool, async (c) => {
         await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['media-quota:' + studentId]);
         await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['upload:' + studentId + ':' + requestId]);
-        const old = await rows(c, z.object({ id: z.uuid(), hash: z.string(), state: z.string(), slotId: z.uuid() }), `SELECT jsonb_build_object('id',i.asset_id,'hash',i.input_sha256,'state',i.state,'slotId',i.slot_id) AS value FROM exam_app.upload_intents i WHERE student_id=$1 AND client_request_id=$2`, [studentId, requestId]);
+        const old = await rows(c, z.object({ id: z.uuid(), hash: z.string(), state: z.string(), slotId: z.uuid().nullable(), batchId:z.uuid().nullable() }), `SELECT jsonb_build_object('id',i.asset_id,'hash',i.input_sha256,'state',i.state,'slotId',i.slot_id,'batchId',i.batch_attempt_id) AS value FROM exam_app.upload_intents i WHERE student_id=$1 AND client_request_id=$2`, [studentId, requestId]);
         if (old[0]) {
-            if (old[0].hash !== inputHash || old[0].slotId !== slotId)
+            if (old[0].hash !== inputHash || old[0].slotId !== slotId || (slotId===null && old[0].batchId!==attemptId))
                 throw conflict('上传标识已被其他内容使用。');
             if (['validated', 'consumed'].includes(old[0].state))
                 return { existing: old[0].id, assets: [] };
@@ -38,9 +42,9 @@ async function uploadForSlot(pool: Pool, storage: ExamStorage, studentId: string
         const used = await one(c, z.coerce.number(), `WITH roots AS (
             SELECT coalesce(m.parent_asset_id,m.id) AS root_id
             FROM exam_app.upload_intents i
-            JOIN exam_app.question_slots q ON q.id=i.slot_id AND q.student_id=i.student_id
+            LEFT JOIN exam_app.question_slots q ON q.id=i.slot_id AND q.student_id=i.student_id
             JOIN exam_app.media_assets m ON m.id=i.asset_id AND m.owner_user_id=i.student_id
-            WHERE i.student_id=$1 AND q.attempt_id=$2
+            WHERE i.student_id=$1 AND coalesce(q.attempt_id,i.batch_attempt_id)=$2
             UNION
             SELECT coalesce(m.parent_asset_id,m.id) AS root_id
             FROM exam_app.revision_images ri
@@ -73,7 +77,7 @@ async function uploadForSlot(pool: Pool, storage: ExamStorage, studentId: string
         const model = assets.find(a => a.variant === 'model');
         if (!model)
             throw new Error('MODEL_IMAGE_MISSING');
-        await c.query(`INSERT INTO exam_app.upload_intents(id,student_id,slot_id,client_request_id,expected_revision,object_key,max_bytes,state,asset_id,input_sha256,expires_at) VALUES($1,$2,$3,$4,0,$5,10485760,'created',$6,$7,now()+interval '24 hours')`, [randomUUID(), studentId, slotId, requestId, model.key, model.id, inputHash]);
+        await c.query(`INSERT INTO exam_app.upload_intents(id,student_id,slot_id,client_request_id,expected_revision,object_key,max_bytes,state,asset_id,input_sha256,expires_at,batch_attempt_id) VALUES($1,$2,$3,$4,0,$5,10485760,'created',$6,$7,now()+interval '24 hours',$8)`, [randomUUID(), studentId, slotId, requestId, model.key, model.id, inputHash,slotId===null?attemptId:null]);
         return { existing: null, assets };
     });
     if (reservation.existing)
@@ -104,9 +108,15 @@ export async function upload(pool: Pool, storage: ExamStorage, actor: ExamUser, 
         throw conflict('当前题位不可上传。');
     return uploadForSlot(pool, storage, actor.id, attemptId, slotId, requestId, raw, extraMediaAttemptId);
 }
+export async function uploadFreeBatchImage(pool:Pool,storage:ExamStorage,actor:ExamUser,attemptId:string,requestId:string,raw:Uint8Array,extraMediaAttemptId?:string){
+    await requireOpenBatch(pool,actor,attemptId);
+    return uploadForSlot(pool,storage,actor.id,attemptId,null,requestId,raw,extraMediaAttemptId);
+}
+
 export async function uploadAttemptMaterial(pool: Pool, storage: ExamStorage, actor: ExamUser, attemptId: string, requestId: string, raw: Uint8Array, extraMediaAttemptId?: string) {
     await scope(pool, actor, await attemptAssignment(pool, attemptId));
-    const meta = await one(pool, z.object({ studentId: z.uuid(), anchorSlotId: z.uuid(), studentAllowed: z.boolean(), staffAllowed: z.boolean() }), `SELECT jsonb_build_object('studentId',x.student_id,'anchorSlotId',(SELECT q.id FROM exam_app.question_slots q WHERE q.attempt_id=x.id ORDER BY q.ordinal LIMIT 1),'studentAllowed',x.ended_at IS NULL AND x.state IN ('in_progress','completed') AND a.state IN ('assigned','completed') AND s.state='published' AND now()>=a.opens_at AND (a.closes_at IS NULL OR now()<a.closes_at),'staffAllowed',u.state='active' AND a.state IN ('assigned','completed') AND s.state='published' AND ((x.ended_at IS NULL AND x.state IN ('in_progress','completed')) OR (x.ended_at IS NOT NULL OR x.state='closed' AND now()>=a.closes_at))) AS value FROM exam_app.exam_attempts x JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id JOIN exam_app.users u ON u.id=x.student_id WHERE x.id=$1`, [attemptId]);
+    const meta = await one(pool, z.object({ studentId: z.uuid(), anchorSlotId: z.uuid().nullable(), studentAllowed: z.boolean(), staffAllowed: z.boolean() }), `SELECT jsonb_build_object('studentId',x.student_id,'anchorSlotId',(SELECT q.id FROM exam_app.question_slots q WHERE q.attempt_id=x.id ORDER BY q.ordinal LIMIT 1),'studentAllowed',x.ended_at IS NULL AND x.state IN ('in_progress','completed') AND a.state IN ('assigned','completed') AND s.state='published' AND now()>=a.opens_at AND (a.closes_at IS NULL OR now()<a.closes_at),'staffAllowed',(x.template_id<>'${FREE_BATCH_TEMPLATE_ID}' OR x.ended_at IS NULL) AND u.state='active' AND a.state IN ('assigned','completed') AND s.state='published' AND ((x.ended_at IS NULL AND x.state IN ('in_progress','completed')) OR (x.ended_at IS NOT NULL OR x.state='closed' AND now()>=a.closes_at))) AS value FROM exam_app.exam_attempts x JOIN exam_app.exam_assignments a ON a.id=x.assignment_id JOIN exam_app.exam_sittings s ON s.id=a.sitting_id JOIN exam_app.users u ON u.id=x.student_id WHERE x.id=$1`, [attemptId]);
+    if(!meta.anchorSlotId) throw conflict('请先上传题目。');
     const isStudent = actor.id === meta.studentId;
     if (isStudent) {
         if (!meta.studentAllowed)

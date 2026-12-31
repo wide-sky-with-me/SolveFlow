@@ -1,3 +1,4 @@
+import { FREE_BATCH_TEMPLATE_ID } from '@solveflow/contracts/managed-exam';
 import { useListMemory, useListScroll } from './console-view.js';
 import { useEffect, useRef, useState } from 'react';
 import { EXAM_LABELS, ExamTypeSchema } from '@solveflow/contracts/exam';
@@ -88,7 +89,7 @@ export function ExamEvents({ onManage, createTemplate, onCreateClose, onSaved }:
                     <button className="quiet" onClick={() => { setParent(null); setError(''); }}>‹ 全部场次</button>
                     <div>
                         <h2>{selected.title}</h2>
-                        <p className="muted">{EXAM_LABELS[selected.exam]} · {selected.templateTitle}</p>
+                        <p className="muted">{selected.templateId !== FREE_BATCH_TEMPLATE_ID && EXAM_LABELS[selected.exam] + ' · '}{selected.templateTitle}</p>
                     </div>
                 </div>
                 <div className="event-counts">
@@ -112,7 +113,7 @@ export function ExamEvents({ onManage, createTemplate, onCreateClose, onSaved }:
             {children.data?.items.map(item => <article key={item.id} className="card event-record" aria-label={item.title}>
                 <div className="section-head">
                     <h3>{item.title}</h3>
-                    <span className="badge">{item.state === 'published'
+                    <span className={item.state === 'published' ? 'badge blue' : 'badge'}>{item.state === 'published'
                         ? item.started ? '已有学生参加' : '已发布'
                         : { closed: '已结束', cancelled: '已取消', draft: '草稿' }[item.state]}</span>
                 </div>
@@ -120,7 +121,7 @@ export function ExamEvents({ onManage, createTemplate, onCreateClose, onSaved }:
                 <div className="event-record-bottom">
                     <span className="muted">{item.assignmentCount} 位学生</span>
                     <div className="event-record-actions">
-                        <button className="secondary" onClick={() => onManage(item.id)}>人员与错题配置</button>
+                        <button className="secondary" onClick={() => onManage(item.id)}>{selected.templateId === FREE_BATCH_TEMPLATE_ID ? '人员配置' : '人员与错题配置'}</button>
                         <button className="quiet" onClick={() => setExamEditor({ item })}>编辑</button>
                         <button className="quiet" onClick={() => { setError(''); setRemoving({ event: selected, exam: item }); }}>删除</button>
                     </div>
@@ -143,9 +144,9 @@ export function ExamEvents({ onManage, createTemplate, onCreateClose, onSaved }:
             {events.data?.items.map(item => <article key={item.id} className="card event-record" aria-label={item.title}>
                 <div className="section-head">
                     <h3>{item.title}</h3>
-                    <span className="badge">{EXAM_LABELS[item.exam]}</span>
+                    <span className="badge blue">{item.templateId === FREE_BATCH_TEMPLATE_ID ? '自由批次' : EXAM_LABELS[item.exam]}</span>
                 </div>
-                <p className="muted">{item.templateTitle}</p>
+                {item.templateId !== FREE_BATCH_TEMPLATE_ID && <p className="muted">{item.templateTitle}</p>}
                 <div className="event-record-bottom">
                     <span className="muted">{item.examCount} 个考试 · {item.studentCount} 位学生 · {item.teacherCount} 位老师</span>
                     <div className="event-record-actions">

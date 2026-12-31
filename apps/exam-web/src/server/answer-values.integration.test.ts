@@ -81,6 +81,22 @@ describe.skipIf(!url)('non-choice answer highlights and overview',()=>{
       expect((await context.request.post(origin+'/api/v2/auth/login',{headers:{origin},data:{username:student.username,password:'synthetic-password-123'}})).status()).toBe(200);
       await page.goto(origin);const answer=page.locator('.current-answer'),fill=answer.locator('.answer-fill');
       await browserExpect(fill).toHaveText('29');await browserExpect(answer).toContainText('由二次公式');
+      const explanation=answer.locator('.answer-explanation');
+      await browserExpect(explanation).toBeHidden();
+      await page.emulateMedia({reducedMotion:'no-preference'});
+      await answer.locator('.answer-question-details > summary').click();
+      await browserExpect(explanation).toBeVisible();
+      await browserExpect(explanation).toContainText('由二次公式');
+      const content=answer.locator('.answer-detail-body');
+      const arrow=answer.locator('.answer-question-details > summary .icon');
+      expect(await content.evaluate(el=>getComputedStyle(el).animationName)).not.toBe('none');
+      expect(await arrow.evaluate(el=>getComputedStyle(el).transitionProperty)).toContain('transform');
+      await page.emulateMedia({reducedMotion:'reduce'});
+      expect(await content.evaluate(el=>getComputedStyle(el).animationName)).toBe('none');
+      expect(await arrow.evaluate(el=>getComputedStyle(el).transitionDuration)).toBe('0s');
+      await answer.locator('.answer-question-details > summary').click();
+      await browserExpect(explanation).toBeHidden();
+      await page.emulateMedia({reducedMotion:'no-preference'});
       const screenshots=join(process.cwd(),'.runtime/nonchoice-answer-20261107/screens');await mkdir(screenshots,{recursive:true});
       for(const width of [320,390,1280])for(const theme of ['light','dark']){
         await page.setViewportSize({width,height:900});await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
